@@ -193,8 +193,13 @@ internal sealed class RegionData
     public static RegionData Parse(JsonElement root)
     {
         var result = new RegionData();
-        if (root.TryGetProperty("Nodes", out var nodes) && nodes.ValueKind == JsonValueKind.Array)
-            foreach (var item in nodes.EnumerateArray()) result.Nodes.Add(NodeData.Parse(item));
+        if (root.TryGetProperty("Nodes", out var nodes))
+        {
+            if (nodes.ValueKind == JsonValueKind.Object)
+                foreach (var item in nodes.EnumerateObject()) result.Nodes.Add(NodeData.Parse(item.Value));
+            else if (nodes.ValueKind == JsonValueKind.Array)
+                foreach (var item in nodes.EnumerateArray()) result.Nodes.Add(NodeData.Parse(item));
+        }
         if (root.TryGetProperty("Edges", out var edges) && edges.ValueKind == JsonValueKind.Object)
             result.EdgeCount = edges.EnumerateObject().Count();
         return result;
