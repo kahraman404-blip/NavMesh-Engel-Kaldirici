@@ -22,10 +22,18 @@ internal static class ObstacleCleaner
 
     public static CleanResult ProcessRegion(JsonNode root, double margin)
     {
-        if (root["Nodes"] is not JsonArray nodes) return default;
+        // Exporter Nodes alanını NodeId anahtarlı JSON object olarak yazar.
+        // Eski/alternatif array biçimini de destekle.
+        var nodes = root["Nodes"];
+        IEnumerable<JsonObject> nodeItems = nodes switch
+        {
+            JsonObject obj => obj.Select(p => p.Value).OfType<JsonObject>(),
+            JsonArray array => array.OfType<JsonObject>(),
+            _ => Enumerable.Empty<JsonObject>()
+        };
         int processed = 0, skipped = 0;
 
-        foreach (var node in nodes.OfType<JsonObject>())
+        foreach (var node in nodeItems)
         {
             if (!string.Equals((string?)node["Kind"], "terrain", StringComparison.OrdinalIgnoreCase) ||
                 !string.Equals((string?)node["Shape"], "quad", StringComparison.OrdinalIgnoreCase) ||
@@ -45,7 +53,6 @@ internal static class ObstacleCleaner
                     !TryReadPoint(blocker["End"], out var b) ||
                     !TryReadPoint(blocker["WalkablePoint"], out var walkable) ||
                     (b - a).Length < 1e-6 ||
-                    !PointInPolygon(walkable, original) ||
                     !OnBoundary(a, original) ||
                     !OnBoundary(b, original))
                 {
@@ -55,13 +62,17 @@ internal static class ObstacleCleaner
 
                 var direction = b - a;
                 var length = direction.Length;
-                var side = Math.Sign(direction.Cross(walkable - a));
-                if (side == 0)
+                // WalkablePoint, exporter tarafından DstCell yürünebilir üçgeninin
+                // merkezinden üretilir. Quad dışında kalabilmesi normaldir; yalnızca
+                // segmentin hangi tarafının yürünebilir olduğunu belirlemek için kullanılır.
+                var sideValue = direction.Cross(walkable - a);
+                if (Math.Abs(sideValue) < 1e-8)
                 {
                     skipped++;
                     continue;
                 }
 
+                var side = Math.Sign(sideValue);
                 // Engel çizgisini yalnızca WalkablePoint tarafına doğru öteleriz.
                 var walkableNormal = new P(-direction.Y / length * side, direction.X / length * side);
                 var shiftedA = a + walkableNormal * margin;
@@ -142,20 +153,6 @@ internal static class ObstacleCleaner
                 return true;
         }
         return false;
-    }
-
-    private static bool PointInPolygon(P p, List<P> polygon)
-    {
-        bool inside = false;
-        for (int i = 0, j = polygon.Count - 1; i < polygon.Count; j = i++)
-        {
-            var a = polygon[i];
-            var b = polygon[j];
-            if ((a.Y > p.Y) != (b.Y > p.Y) &&
-                p.X < (b.X - a.X) * (p.Y - a.Y) / (b.Y - a.Y) + a.X)
-                inside = !inside;
-        }
-        return inside;
     }
 
     private static double SignedArea(List<P> polygon)
