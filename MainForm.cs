@@ -103,9 +103,9 @@ public sealed class MainForm : Form
             }
 
             File.Copy(Path.Combine(rootPath, "Index.json"), Path.Combine(outputRoot, "Index.json"), true);
-            status.Text = $"Temizleme tamamlandı | {total.Processed:N0} engel işlendi | {total.Skipped:N0} güvenli biçimde uygulanamadı | Çıktı: {outputRoot}";
+            status.Text = $"Temizleme tamamlandı | {total.Processed:N0} NavMesh bağlantısı kaldırıldı | {total.Skipped:N0} güvenli biçimde uygulanamadı | Çıktı: {outputRoot}";
             MessageBox.Show(this,
-                $"Temizleme tamamlandı.\n\nİşlenen engel: {total.Processed:N0}\nAtlanan engel: {total.Skipped:N0}\n\nTemizlenmiş veriler:\n{outputRoot}",
+                $"Temizleme tamamlandı.\n\nKaldırılan bağlantı: {total.Processed:N0}\nAtlanan engel: {total.Skipped:N0}\n\nTemizlenmiş veriler:\n{outputRoot}",
                 "İşlem tamamlandı", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
         catch (Exception ex)
@@ -150,9 +150,9 @@ public sealed class MainForm : Form
             File.WriteAllText(outputFile, json.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
             File.Copy(Path.Combine(rootPath, "Index.json"), Path.Combine(outputRoot, "Index.json"), true);
 
-            status.Text = $"Bölge {id} temizlendi | {result.Processed:N0} engel işlendi | {result.Skipped:N0} atlandı";
+            status.Text = $"Bölge {id} temizlendi | {result.Processed:N0} NavMesh bağlantısı kaldırıldı | {result.Skipped:N0} atlandı";
             MessageBox.Show(this,
-                $"Yalnızca geçerli bölge temizlendi: {id}\n\nİşlenen engel: {result.Processed:N0}\nAtlanan engel: {result.Skipped:N0}\n\nÇıktı dosyası:\n{outputFile}\n\nDiğer bölgeler değiştirilmedi.",
+                $"Yalnızca geçerli bölge temizlendi: {id}\n\nKaldırılan bağlantı: {result.Processed:N0}\nAtlanan engel: {result.Skipped:N0}\n\nÇıktı dosyası:\n{outputFile}\n\nDiğer bölgeler değiştirilmedi.",
                 "Bölge temizleme tamamlandı", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
         catch (Exception ex)
