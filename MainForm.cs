@@ -7,7 +7,8 @@ namespace NavMeshEngelKaldirici;
 public sealed class MainForm : Form
 {
     private readonly Button openButton = new() { Text = "Navigation klasörünü aç", AutoSize = true };
-    private readonly Button cleanButton = new() { Text = "Engelleri temizle", AutoSize = true, Enabled = false };
+    private readonly Button cleanButton = new() { Text = "Tüm bölgeleri temizle", AutoSize = true, Enabled = false };
+    private readonly Button cleanCurrentButton = new() { Text = "Sadece geçerli bölgeyi temizle", AutoSize = true, Enabled = false };
     private readonly NumericUpDown obstacleMargin = new() { DecimalPlaces = 1, Increment = 0.5m, Minimum = 0, Maximum = 20, Value = 2, Width = 70 };
     private readonly ComboBox regionBox = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 150 };
     private readonly CheckBox showMesh = new() { Text = "NavMesh", Checked = true, AutoSize = true };
@@ -31,6 +32,7 @@ public sealed class MainForm : Form
         toolbar.Controls.Add(obstacleMargin);
         toolbar.Controls.Add(new Label { Text = "birim", AutoSize = true, Padding = new Padding(0, 8, 0, 0) });
         toolbar.Controls.Add(cleanButton);
+        toolbar.Controls.Add(cleanCurrentButton);
         toolbar.Controls.Add(new Label { Text = "Bölge:", AutoSize = true, Padding = new Padding(10, 8, 0, 0) });
         toolbar.Controls.Add(regionBox);
         toolbar.Controls.Add(showMesh);
@@ -44,6 +46,7 @@ public sealed class MainForm : Form
 
         openButton.Click += (_, _) => OpenNavigation();
         cleanButton.Click += (_, _) => CleanNavigation();
+        cleanCurrentButton.Click += (_, _) => CleanCurrentRegion();
         regionBox.SelectedIndexChanged += (_, _) => LoadSelectedRegion();
         showMesh.CheckedChanged += (_, _) => canvas.Invalidate();
         showBlockers.CheckedChanged += (_, _) => canvas.Invalidate();
@@ -111,6 +114,53 @@ public sealed class MainForm : Form
         }
     }
 
+
+    private void CleanCurrentRegion()
+    {
+        if (rootPath is null || regionBox.SelectedItem is not string id) return;
+
+        var sourceFile = Path.Combine(rootPath, "Regions", id + ".json");
+        if (!File.Exists(sourceFile))
+        {
+            MessageBox.Show(this, $"Geçerli bölgenin kaynak dosyası bulunamadı: {sourceFile}", "Dosya bulunamadı", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        var parent = Directory.GetParent(Path.GetFullPath(rootPath));
+        if (parent is null)
+        {
+            MessageBox.Show(this, "Navigation klasörünün üst dizini bulunamadı.", "Hata", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+
+        var outputRoot = Path.Combine(parent.FullName, "Navigation-Cleaned");
+        var outputRegions = Path.Combine(outputRoot, "Regions");
+
+        try
+        {
+            Directory.CreateDirectory(outputRegions);
+
+            // Her çalıştırmada daima orijinal Navigation kaynağı okunur.
+            // Önceden temizlenmiş çıktı tekrar girdi olarak kullanılmaz.
+            var json = JsonNode.Parse(File.ReadAllText(sourceFile))
+                ?? throw new InvalidDataException($"JSON boş: {Path.GetFileName(sourceFile)}");
+            var result = ObstacleCleaner.ProcessRegion(json, (double)obstacleMargin.Value);
+
+            var outputFile = Path.Combine(outputRegions, Path.GetFileName(sourceFile));
+            File.WriteAllText(outputFile, json.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+            File.Copy(Path.Combine(rootPath, "Index.json"), Path.Combine(outputRoot, "Index.json"), true);
+
+            status.Text = $"Bölge {id} temizlendi | {result.Processed:N0} engel işlendi | {result.Skipped:N0} atlandı";
+            MessageBox.Show(this,
+                $"Yalnızca geçerli bölge temizlendi: {id}\n\nİşlenen engel: {result.Processed:N0}\nAtlanan engel: {result.Skipped:N0}\n\nÇıktı dosyası:\n{outputFile}\n\nDiğer bölgeler değiştirilmedi.",
+                "Bölge temizleme tamamlandı", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"Geçerli bölge temizlenirken hata oluştu:\n{ex.Message}", "Temizleme hatası", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
     private void LoadSelectedRegion()
     {
         if (rootPath is null || regionBox.SelectedItem is not string id) return;
@@ -120,6 +170,7 @@ public sealed class MainForm : Form
             using var doc = JsonDocument.Parse(File.ReadAllText(path));
             var data = RegionData.Parse(doc.RootElement);
             current = data;
+            cleanCurrentButton.Enabled = true;
             canvas.ResetView();
             canvas.Invalidate();
             status.Text = $"Bölge {id} | Node: {data.Nodes.Count:N0} | Engel segmenti: {data.Nodes.Sum(n => n.Blockers.Count):N0} | Edge: {data.EdgeCount:N0}";
@@ -127,6 +178,7 @@ public sealed class MainForm : Form
         catch (Exception ex)
         {
             current = null;
+            cleanCurrentButton.Enabled = false;
             canvas.Invalidate();
             MessageBox.Show(this, $"Bölge JSON dosyası okunamadı:\n{ex.Message}", "JSON hatası", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
