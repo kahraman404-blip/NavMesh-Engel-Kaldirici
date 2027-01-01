@@ -20,163 +20,136 @@ internal static class ObstacleCleaner
         public double Cross(P b) => X * b.Y - Y * b.X;
     }
 
+    private readonly record struct Blocker(P Start, P End, P WalkablePoint)
+    {
+        public P Direction => End - Start;
+        public double Length => Direction.Length;
+        public double Side(P point) => Direction.Cross(point - Start) *
+            Math.Sign(Direction.Cross(WalkablePoint - Start));
+    }
+
+    // NavMesh hücrelerinin geometrisini değiştirmez. Yalnızca engel sınırını
+    // kesen veya sınırın yürünebilir tarafındaki güvenlik bandına giren walk edge'lerini kaldırır.
     public static CleanResult ProcessRegion(JsonNode root, double margin)
     {
-        // Exporter Nodes alanını NodeId anahtarlı JSON object olarak yazar.
-        // Eski/alternatif array biçimini de destekle.
-        var nodes = root["Nodes"];
-        IEnumerable<JsonObject> nodeItems = nodes switch
-        {
-            JsonObject obj => obj.Select(p => p.Value).OfType<JsonObject>(),
-            JsonArray array => array.OfType<JsonObject>(),
-            _ => Enumerable.Empty<JsonObject>()
-        };
-        int processed = 0, skipped = 0;
+        var nodes = EnumerateObjects(root["Nodes"]).ToList();
+        var blockers = new List<Blocker>();
+        int skipped = 0;
 
-        foreach (var node in nodeItems)
+        foreach (var node in nodes)
         {
-            if (!string.Equals((string?)node["Kind"], "terrain", StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals((string?)node["Shape"], "quad", StringComparison.OrdinalIgnoreCase) ||
-                node["Vertices"] is not JsonArray vertexArray ||
-                node["Blockers"] is not JsonArray blockers)
+            if (node["Blockers"] is not JsonArray blockerArray)
                 continue;
 
-            var original = ReadPoints(vertexArray);
-            if (original.Count < 3 || Math.Abs(SignedArea(original)) < 1e-6) continue;
-            var polygon = original.ToList();
-            var nodeProcessed = 0;
-
-            foreach (var blocker in blockers.OfType<JsonObject>())
+            foreach (var item in blockerArray.OfType<JsonObject>())
             {
-                if (margin <= 0 ||
-                    !TryReadPoint(blocker["Start"], out var a) ||
-                    !TryReadPoint(blocker["End"], out var b) ||
-                    !TryReadPoint(blocker["WalkablePoint"], out var walkable) ||
-                    (b - a).Length < 1e-6 ||
-                    !OnBoundary(a, original) ||
-                    !OnBoundary(b, original))
+                if (!TryReadPoint(item["Start"], out var start) ||
+                    !TryReadPoint(item["End"], out var end) ||
+                    !TryReadPoint(item["WalkablePoint"], out var walkable) ||
+                    (end - start).Length < 1e-6 ||
+                    Math.Abs((end - start).Cross(walkable - start)) < 1e-8)
                 {
                     skipped++;
                     continue;
                 }
 
-                var direction = b - a;
-                var length = direction.Length;
-                // WalkablePoint, exporter tarafından DstCell yürünebilir üçgeninin
-                // merkezinden üretilir. Quad dışında kalabilmesi normaldir; yalnızca
-                // segmentin hangi tarafının yürünebilir olduğunu belirlemek için kullanılır.
-                var sideValue = direction.Cross(walkable - a);
-                if (Math.Abs(sideValue) < 1e-8)
-                {
-                    skipped++;
-                    continue;
-                }
-
-                var side = Math.Sign(sideValue);
-                // Engel çizgisini yalnızca WalkablePoint tarafına doğru öteleriz.
-                var walkableNormal = new P(-direction.Y / length * side, direction.X / length * side);
-                var shiftedA = a + walkableNormal * margin;
-                var clipped = ClipToWalkableSide(polygon, shiftedA, walkableNormal);
-
-                if (clipped.Count < 3 || Math.Abs(SignedArea(clipped)) < 1e-5)
-                {
-                    skipped++;
-                    continue;
-                }
-
-                polygon = clipped;
-                nodeProcessed++;
-                processed++;
-            }
-
-            if (nodeProcessed > 0)
-            {
-                var output = new JsonArray();
-                foreach (var p in polygon)
-                    output.Add(new JsonObject { ["X"] = p.X, ["Y"] = p.Y });
-                node["Vertices"] = output;
+                blockers.Add(new Blocker(start, end, walkable));
             }
         }
 
-        return new CleanResult(processed, skipped);
-    }
+        if (root["Edges"] is not JsonObject edges || blockers.Count == 0)
+            return new CleanResult(0, skipped);
 
-    private static List<P> ClipToWalkableSide(List<P> polygon, P linePoint, P normal)
-    {
-        var result = new List<P>();
-        if (polygon.Count == 0) return result;
-        var previous = polygon[^1];
-        var previousDistance = (previous - linePoint).Dot(normal);
-        var previousInside = previousDistance >= -1e-8;
-
-        foreach (var current in polygon)
+        var removeKeys = new List<string>();
+        foreach (var pair in edges)
         {
-            var currentDistance = (current - linePoint).Dot(normal);
-            var currentInside = currentDistance >= -1e-8;
-            if (currentInside != previousInside)
-            {
-                var denominator = previousDistance - currentDistance;
-                if (Math.Abs(denominator) > 1e-12)
-                {
-                    var t = previousDistance / denominator;
-                    result.Add(previous + (current - previous) * t);
-                }
-            }
-            if (currentInside) result.Add(current);
-            previous = current;
-            previousDistance = currentDistance;
-            previousInside = currentInside;
+            if (pair.Value is not JsonObject edge ||
+                !string.Equals((string?)edge["Type"], "walk", StringComparison.OrdinalIgnoreCase) ||
+                edge["Line"] is not JsonArray line ||
+                line.Count < 2 ||
+                !TryReadPoint(line[0], out var a) ||
+                !TryReadPoint(line[1], out var b) ||
+                (b - a).Length < 1e-6)
+                continue;
+
+            if (blockers.Any(blocker => BlocksConnection(a, b, blocker, Math.Max(0, margin))))
+                removeKeys.Add(pair.Key);
         }
-        return RemoveDuplicatePoints(result);
+
+        foreach (var key in removeKeys)
+            edges.Remove(key);
+
+        return new CleanResult(removeKeys.Count, skipped);
     }
 
-    private static List<P> RemoveDuplicatePoints(List<P> points)
+    private static bool BlocksConnection(P a, P b, Blocker blocker, double margin)
     {
-        var result = new List<P>();
-        foreach (var p in points)
-            if (result.Count == 0 || (p - result[^1]).Length > 1e-6) result.Add(p);
-        if (result.Count > 1 && (result[0] - result[^1]).Length <= 1e-6) result.RemoveAt(result.Count - 1);
-        return result;
+        // Portal çizgisi fiziksel engel sınırını kesiyorsa bağlantı kesinlikle kaldırılır.
+        if (SegmentsIntersect(a, b, blocker.Start, blocker.End))
+            return true;
+
+        // Sınırın yalnızca WalkablePoint tarafındaki 2B güvenlik bandı uygulanır.
+        // Portalın iki ucu da yürünebilir tarafta olmalı; engelin arka tarafı genişletilmez.
+        if (blocker.Side(a) < -1e-7 || blocker.Side(b) < -1e-7)
+            return false;
+
+        return SegmentDistance(a, b, blocker.Start, blocker.End) <= margin + 1e-7;
     }
 
-    private static bool OnBoundary(P p, List<P> polygon)
+    private static bool SegmentsIntersect(P a, P b, P c, P d)
     {
-        for (int i = 0; i < polygon.Count; i++)
-        {
-            var a = polygon[i];
-            var b = polygon[(i + 1) % polygon.Count];
-            var ab = b - a;
-            var ap = p - a;
-            var crossDistance = Math.Abs(ab.Cross(ap)) / Math.Max(ab.Length, 1e-12);
-            var projection = ap.Dot(ab);
-            if (crossDistance <= 0.05 && projection >= -0.05 && projection <= ab.Dot(ab) + 0.05)
-                return true;
-        }
-        return false;
+        static double Orient(P p, P q, P r) => (q - p).Cross(r - p);
+        static bool OnSegment(P p, P q, P r) =>
+            q.X >= Math.Min(p.X, r.X) - 1e-8 && q.X <= Math.Max(p.X, r.X) + 1e-8 &&
+            q.Y >= Math.Min(p.Y, r.Y) - 1e-8 && q.Y <= Math.Max(p.Y, r.Y) + 1e-8;
+
+        var o1 = Orient(a, b, c);
+        var o2 = Orient(a, b, d);
+        var o3 = Orient(c, d, a);
+        var o4 = Orient(c, d, b);
+
+        if (((o1 > 1e-8 && o2 < -1e-8) || (o1 < -1e-8 && o2 > 1e-8)) &&
+            ((o3 > 1e-8 && o4 < -1e-8) || (o3 < -1e-8 && o4 > 1e-8)))
+            return true;
+
+        return (Math.Abs(o1) <= 1e-8 && OnSegment(a, c, b)) ||
+               (Math.Abs(o2) <= 1e-8 && OnSegment(a, d, b)) ||
+               (Math.Abs(o3) <= 1e-8 && OnSegment(c, a, d)) ||
+               (Math.Abs(o4) <= 1e-8 && OnSegment(c, b, d));
     }
 
-    private static double SignedArea(List<P> polygon)
+    private static double SegmentDistance(P a, P b, P c, P d)
     {
-        double area = 0;
-        for (int i = 0; i < polygon.Count; i++)
-            area += polygon[i].Cross(polygon[(i + 1) % polygon.Count]);
-        return area / 2;
+        if (SegmentsIntersect(a, b, c, d)) return 0;
+        return Math.Min(
+            Math.Min(PointSegmentDistance(a, c, d), PointSegmentDistance(b, c, d)),
+            Math.Min(PointSegmentDistance(c, a, b), PointSegmentDistance(d, a, b)));
     }
 
-    private static List<P> ReadPoints(JsonArray array)
+    private static double PointSegmentDistance(P p, P a, P b)
     {
-        var result = new List<P>();
-        foreach (var item in array)
-            if (TryReadPoint(item, out var p)) result.Add(p);
-        return result;
+        var ab = b - a;
+        var lengthSquared = ab.Dot(ab);
+        if (lengthSquared < 1e-12) return (p - a).Length;
+        var t = Math.Clamp((p - a).Dot(ab) / lengthSquared, 0, 1);
+        return (p - (a + ab * t)).Length;
     }
+
+    private static IEnumerable<JsonObject> EnumerateObjects(JsonNode? node) => node switch
+    {
+        JsonObject obj => obj.Select(p => p.Value).OfType<JsonObject>(),
+        JsonArray array => array.OfType<JsonObject>(),
+        _ => Enumerable.Empty<JsonObject>()
+    };
 
     private static bool TryReadPoint(JsonNode? node, out P point)
     {
         point = default;
         if (node is not JsonObject obj ||
             !TryNumber(obj["X"], out var x) ||
-            !TryNumber(obj["Y"], out var y)) return false;
+            !TryNumber(obj["Y"], out var y))
+            return false;
+
         point = new P(x, y);
         return true;
     }
