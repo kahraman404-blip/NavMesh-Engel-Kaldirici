@@ -428,7 +428,7 @@ internal static class ObstacleCleaner
         // Bölgenin tamamından gelen çizgileri mevcut hücreyle kesiştikleri
         // bölümde kullan. Böylece hücre sınırında bölünmüş engeller kopmaz.
         var linework = new List<Geometry> { walkableCell.Boundary };
-        var localWalkablePoints = new List<Point>();
+        var localWalkablePoints = new List<NetTopologySuite.Geometries.Point>();
         foreach (var segment in allBlockerSegments)
         {
             if (!segment.Line.EnvelopeInternal.Intersects(walkableCell.EnvelopeInternal))
