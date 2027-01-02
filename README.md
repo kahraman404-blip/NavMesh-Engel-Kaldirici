@@ -19,11 +19,12 @@ Uygulamada `Navigation` klasörünü açın. Kaynak JSON dosyaları değiştiril
 ## Geometrik temizleme
 
 - Bütün Node'lardaki blocker segmentleri birlikte değerlendirilir; komşu hücrelerde devam eden sınır parçaları tek global çizgi ağı olarak birleştirilir.
-- Bağlantılı blocker çizgileri engel grupları olarak birleştirilir. Her grubun tamamını kapsayan, dünya eksenlerine paralel en küçük kare oluşturulur; engel geometrisi genişletilmez.
-- Engel grubu üçgen, beşgen, çizgi veya düzensiz bir şekil olsa da aynı kare alan üzerinden temizlenir.
+- Kare oluşturma ve tampon/kalınlaştırma yoktur.
+- Yalnızca blocker çizgilerinin kapattığı alanlar Polygonizer ile bulunur. Kapalı olmayan açık çizgilere tahmini bir alan eklenmez.
+- Bulunan engel alanları ve kesimden sonra kalan yürünebilir geometriler, yerel boyutlarına göre TopologyPreservingSimplifier ile sadeleştirilir. Tolerans, ilgili geometrinin en büyük boyutunun %0,5'i veya en az 0,01 birimdir.
 - Yalnızca `Kind = terrain` yürünebilir hücre geometrileri kesilir. Engel alanının dışında kalan yürünebilir geometri korunur.
 - Kesim sonrası geometri yalnızca `WalkableParts` alanında saklanır. Aynı koordinatlar `Vertices` içinde ikinci kez tutulmaz; boş `Holes` alanları yazılmaz. Aynı doğru üzerindeki gereksiz ara köşeler kaldırılır.
-- Kare engel alanıyla kesişen `walk` portal bağlantıları kaldırılır. Teleport bağlantıları değiştirilmez.
+- Kesilmiş engel alanıyla kesişen `walk` portal bağlantıları kaldırılır. Teleport bağlantıları değiştirilmez.
 - Geometri işlemi NetTopologySuite kullanır. Hücre sınırlarında devam eden blocker uçları 0,01 birim hassasiyette birleştirilir. JSON çıktısı boşluksuz yazılır. Kesim bir Node içinde birden fazla bağımsız yürünebilir alan oluşturursa bu alanlar ayrı Node kimliklerine dönüştürülür ve portal bağlantıları en yakın ilgili parçaya atanır.
 - Hem tüm bölgeleri hem yalnızca seçili bölgeyi temizleme seçenekleri vardır.
 - Her çalıştırmada orijinal `Navigation` kaynakları okunur; `Navigation-Cleaned` tekrar girdi olarak kullanılmaz.
