@@ -21,7 +21,7 @@ Uygulamada `Navigation` klasörünü açın. Kaynak JSON dosyaları değiştiril
 - Her terrain hücresi kendi dörtgen sınırı ve o hücreye ait blocker segmentleriyle ayrı ayrı bölünür.
 - Blocker çizgileri, hücre sınırıyla birlikte nodelanıp Polygonizer ile gerçek yüzlere ayrılır.
 - Her yüz, blocker kayıtlarındaki `WalkablePoint` örnekleriyle sınıflandırılır: yürünebilir taraftaki yüzler korunur, örnek noktası bulunmayan karşı yüzler engel alanı kabul edilerek NavMesh geometrisinden çıkarılır.
-- Engel çizgilerinin çevresindeki karakter geçiş payı, arayüzdeki **Karakter yarıçapı** ayarıyla buffer olarak uygulanır. Bu değer başlangıçta 0,5 birimdir; daha küçük değer daha dar, büyük değer daha geniş temizleme alanı üretir. Çizgiler kapalı bir yüz oluşturacak kadar tamamlanmamışsa yüz sınıflandırması güvenli tarafta kalır.
+- Engel çizgilerinin çevresine sabit 0,5 birimlik temizleme bandı uygulanır. Birbirine en fazla 1,0 birim uzaklıktaki uygun blocker uçları küçük açıklıkları kapatmak için eşleştirilir. Çizgiler kapalı bir yüz oluşturacak kadar tamamlanmamışsa yüz sınıflandırması güvenli tarafta kalır.
 - Yalnızca `Kind = terrain` yürünebilir hücre geometrileri kesilir. Engel alanının dışında kalan yürünebilir geometri korunur.
 - Kesim sonrası geometri yalnızca `WalkableParts` alanında saklanır. Aynı koordinatlar `Vertices` içinde ikinci kez tutulmaz; boş `Holes` alanları yazılmaz. Aynı doğru üzerindeki gereksiz ara köşeler kaldırılır.
 - Kesilen engel alanıyla kesişen `walk` portal bağlantıları kaldırılır. Teleport bağlantıları değiştirilmez.
@@ -31,9 +31,6 @@ Uygulamada `Navigation` klasörünü açın. Kaynak JSON dosyaları değiştiril
 - Hem tüm bölgeleri hem yalnızca seçili bölgeyi temizleme seçenekleri vardır.
 - Her çalıştırmada orijinal `Navigation` kaynakları okunur; `Navigation-Cleaned` tekrar girdi olarak kullanılmaz.
 
-## Deneysel karakter geçiş payı
-
-Karakter yarıçapı ayarı, blocker segmentlerinin çevresindeki temizleme bandını genişletir. Karşılıklı engeller arasındaki geçiş mesafesi bu bantlar nedeniyle daralabilir veya kapanabilir. Bu ilk deneme, gerçek oyun karakteri çarpışma ölçüsünü otomatik keşfetmez ve tüm erişilebilirlik/topolojik takılma durumlarını tek başına garanti etmez; farklı yarıçap değerleriyle önizleme ve oyun içi test yapılmalıdır.
 
 ## Önemli çıktı bilgisi
 
