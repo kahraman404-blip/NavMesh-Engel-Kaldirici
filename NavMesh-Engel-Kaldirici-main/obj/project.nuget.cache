@@ -1,0 +1,10 @@
+{
+  "version": 2,
+  "dgSpecHash": "3W4nm4YN3vA=",
+  "success": true,
+  "projectFilePath": "C:\\Users\\kahra\\Desktop\\NavMesh-Engel-Kaldirici-main\\NavMeshEngelKaldirici.csproj",
+  "expectedPackageFiles": [
+    "C:\\Users\\kahra\\.nuget\\packages\\nettopologysuite\\2.6.0\\nettopologysuite.2.6.0.nupkg.sha512"
+  ],
+  "logs": []
+}
