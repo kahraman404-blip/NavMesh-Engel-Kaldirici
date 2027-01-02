@@ -604,8 +604,8 @@ internal static class ObstacleCleaner
             return GeometryFactory.CreatePolygon();
 
         var bands = segments
-            .Select(segment => (Geometry)segment.Line.Buffer(BlockerBandWidth, 8, EndCapStyle.Flat))
-            .Concat(gapConnections.Select(line => (Geometry)line.Buffer(BlockerBandWidth, 8, EndCapStyle.Flat)))
+            .Select(segment => (Geometry)segment.Line.Buffer(BlockerBandWidth, 8, EndCapStyle.Square))
+            .Concat(gapConnections.Select(line => (Geometry)line.Buffer(BlockerBandWidth, 8, EndCapStyle.Square)))
             .ToList();
 
         return UnaryUnionOp.Union(bands);
