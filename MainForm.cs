@@ -103,9 +103,9 @@ public sealed class MainForm : Form
             }
 
             File.Copy(Path.Combine(rootPath, "Index.json"), Path.Combine(outputRoot, "Index.json"), true);
-            status.Text = $"Temizleme tamamlandı | {total.Processed:N0} NavMesh bağlantısı kaldırıldı | {total.Skipped:N0} güvenli biçimde uygulanamadı | Çıktı: {outputRoot}";
+            status.Text = $"Temizleme tamamlandı | {total.Processed:N0} geometri/bağlantı güncellendi | {total.Skipped:N0} güvenli biçimde uygulanamadı | Çıktı: {outputRoot}";
             MessageBox.Show(this,
-                $"Temizleme tamamlandı.\n\nKaldırılan bağlantı: {total.Processed:N0}\nAtlanan engel: {total.Skipped:N0}\n\nTemizlenmiş veriler:\n{outputRoot}",
+                $"Temizleme tamamlandı.\n\nDeğiştirilen geometri/bağlantı: {total.Processed:N0}\nAtlanan engel: {total.Skipped:N0}\n\nTemizlenmiş veriler:\n{outputRoot}",
                 "İşlem tamamlandı", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
         catch (Exception ex)
@@ -150,9 +150,9 @@ public sealed class MainForm : Form
             File.WriteAllText(outputFile, json.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
             File.Copy(Path.Combine(rootPath, "Index.json"), Path.Combine(outputRoot, "Index.json"), true);
 
-            status.Text = $"Bölge {id} temizlendi | {result.Processed:N0} NavMesh bağlantısı kaldırıldı | {result.Skipped:N0} atlandı";
+            status.Text = $"Bölge {id} temizlendi | {result.Processed:N0} geometri/bağlantı güncellendi | {result.Skipped:N0} atlandı";
             MessageBox.Show(this,
-                $"Yalnızca geçerli bölge temizlendi: {id}\n\nKaldırılan bağlantı: {result.Processed:N0}\nAtlanan engel: {result.Skipped:N0}\n\nÇıktı dosyası:\n{outputFile}\n\nDiğer bölgeler değiştirilmedi.",
+                $"Yalnızca geçerli bölge temizlendi: {id}\n\nDeğiştirilen geometri/bağlantı: {result.Processed:N0}\nAtlanan engel: {result.Skipped:N0}\n\nÇıktı dosyası:\n{outputFile}\n\nDiğer bölgeler değiştirilmedi.",
                 "Bölge temizleme tamamlandı", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
         catch (Exception ex)
@@ -194,7 +194,9 @@ public sealed class MainForm : Form
             return;
         }
 
-        var points = current.Nodes.SelectMany(n => n.Vertices).ToList();
+        var points = current.Nodes.SelectMany(n => n.WalkableParts.SelectMany(p => p))
+            .Concat(current.Nodes.SelectMany(n => n.WalkableHoles.SelectMany(p => p))).ToList();
+        if (points.Count == 0) points = current.Nodes.SelectMany(n => n.Vertices).ToList();
         if (points.Count == 0) points = current.Nodes.Select(n => new Point2(n.X, n.Y)).ToList();
         var minX = points.Min(p => p.X); var maxX = points.Max(p => p.X);
         var minY = points.Min(p => p.Y); var maxY = points.Max(p => p.Y);
@@ -208,12 +210,29 @@ public sealed class MainForm : Form
         {
             using var fill = new SolidBrush(Color.FromArgb(95, 70, 155, 125));
             using var pen = new Pen(Color.FromArgb(75, 150, 190, 160), 1);
+            using var holeFill = new SolidBrush(Color.FromArgb(25, 29, 35));
             foreach (var node in current.Nodes)
             {
-                if (node.Vertices.Count < 3) continue;
-                var polygon = node.Vertices.Select(Map).ToArray();
-                g.FillPolygon(fill, polygon);
-                g.DrawPolygon(pen, polygon);
+                foreach (var part in node.WalkableParts)
+                {
+                    if (part.Count < 3) continue;
+                    var polygon = part.Select(Map).ToArray();
+                    g.FillPolygon(fill, polygon);
+                    g.DrawPolygon(pen, polygon);
+                }
+                foreach (var hole in node.WalkableHoles)
+                {
+                    if (hole.Count < 3) continue;
+                    var polygon = hole.Select(Map).ToArray();
+                    g.FillPolygon(holeFill, polygon);
+                    g.DrawPolygon(pen, polygon);
+                }
+                if (node.WalkableParts.Count == 0 && node.Vertices.Count >= 3)
+                {
+                    var polygon = node.Vertices.Select(Map).ToArray();
+                    g.FillPolygon(fill, polygon);
+                    g.DrawPolygon(pen, polygon);
+                }
             }
         }
 
@@ -263,6 +282,8 @@ internal sealed class NodeData
     public double X { get; private set; }
     public double Y { get; private set; }
     public List<Point2> Vertices { get; } = new();
+    public List<List<Point2>> WalkableParts { get; } = new();
+    public List<List<Point2>> WalkableHoles { get; } = new();
     public List<BlockerData> Blockers { get; } = new();
 
     public static NodeData Parse(JsonElement json)
@@ -270,6 +291,20 @@ internal sealed class NodeData
         var n = new NodeData { X = Number(json, "X"), Y = Number(json, "Y") };
         if (json.TryGetProperty("Vertices", out var vertices) && vertices.ValueKind == JsonValueKind.Array)
             foreach (var v in vertices.EnumerateArray()) n.Vertices.Add(new Point2(Number(v, "X"), Number(v, "Y")));
+        if (json.TryGetProperty("WalkableParts", out var parts) && parts.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var part in parts.EnumerateArray())
+            {
+                if (part.TryGetProperty("Outer", out var outer) && outer.ValueKind == JsonValueKind.Array)
+                    n.WalkableParts.Add(outer.EnumerateArray().Select(v => new Point2(Number(v, "X"), Number(v, "Y"))).ToList());
+                if (part.TryGetProperty("Holes", out var holes) && holes.ValueKind == JsonValueKind.Array)
+                    foreach (var hole in holes.EnumerateArray())
+                        if (hole.ValueKind == JsonValueKind.Array)
+                            n.WalkableHoles.Add(hole.EnumerateArray().Select(v => new Point2(Number(v, "X"), Number(v, "Y"))).ToList());
+            }
+        }
+        if (n.WalkableParts.Count == 0 && n.Vertices.Count >= 3)
+            n.WalkableParts.Add(n.Vertices.ToList());
         if (json.TryGetProperty("Blockers", out var blockers) && blockers.ValueKind == JsonValueKind.Array)
             foreach (var b in blockers.EnumerateArray())
             {
