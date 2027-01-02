@@ -1,3 +1,6 @@
+using NetTopologySuite.Geometries;
+using NetTopologySuite.Operation.Polygonize;
+using NetTopologySuite.Operation.Union;
 using System.Text.Json.Nodes;
 
 namespace NavMeshEngelKaldirici;
@@ -10,153 +13,311 @@ internal static class ObstacleCleaner
             new(a.Processed + b.Processed, a.Skipped + b.Skipped);
     }
 
-    private readonly record struct P(double X, double Y)
-    {
-        public static P operator +(P a, P b) => new(a.X + b.X, a.Y + b.Y);
-        public static P operator -(P a, P b) => new(a.X - b.X, a.Y - b.Y);
-        public static P operator *(P a, double s) => new(a.X * s, a.Y * s);
-        public double Length => Math.Sqrt(X * X + Y * Y);
-        public double Dot(P b) => X * b.X + Y * b.Y;
-        public double Cross(P b) => X * b.Y - Y * b.X;
-    }
+    private sealed record NodeEntry(string Id, JsonObject Json, Polygon? Original);
 
-    private readonly record struct Blocker(P Start, P End, P WalkablePoint)
-    {
-        public P Direction => End - Start;
-        public double Length => Direction.Length;
-        public double Side(P point) => Direction.Cross(point - Start) *
-            Math.Sign(Direction.Cross(WalkablePoint - Start));
-    }
+    private static readonly GeometryFactory GeometryFactory = new();
 
-    // NavMesh hücrelerinin geometrisini değiştirmez. Yalnızca engel sınırını
-    // kesen veya sınırın yürünebilir tarafındaki güvenlik bandına giren walk edge'lerini kaldırır.
+    // Engel parçaları bütün bölgeden toplanır. Böylece komşu hücrelerde devam
+    // eden çizgiler tek bir global engel sınırı olarak değerlendirilir.
     public static CleanResult ProcessRegion(JsonNode root, double margin)
     {
-        var nodes = EnumerateObjects(root["Nodes"]).ToList();
-        var blockers = new List<Blocker>();
+        var nodes = EnumerateNodes(root["Nodes"]).ToList();
+        var lines = new List<Geometry>();
         int skipped = 0;
 
-        foreach (var node in nodes)
+        foreach (var entry in nodes)
         {
-            if (node["Blockers"] is not JsonArray blockerArray)
+            if (entry.Json["Blockers"] is not JsonArray blockers)
                 continue;
 
-            foreach (var item in blockerArray.OfType<JsonObject>())
+            foreach (var item in blockers.OfType<JsonObject>())
             {
-                if (!TryReadPoint(item["Start"], out var start) ||
-                    !TryReadPoint(item["End"], out var end) ||
-                    !TryReadPoint(item["WalkablePoint"], out var walkable) ||
-                    (end - start).Length < 1e-6 ||
-                    Math.Abs((end - start).Cross(walkable - start)) < 1e-8)
+                if (!TryReadPoint(item["Start"], out var a) ||
+                    !TryReadPoint(item["End"], out var b) ||
+                    a.Distance(b) < 1e-7)
                 {
                     skipped++;
                     continue;
                 }
 
-                blockers.Add(new Blocker(start, end, walkable));
+                // Hücre sınırlarında oluşan küçük kayan nokta farklarını birleştir.
+                a = Snap(a);
+                b = Snap(b);
+                if (a.Distance(b) < 1e-7)
+                {
+                    skipped++;
+                    continue;
+                }
+
+                lines.Add(GeometryFactory.CreateLineString(new[] { a, b }));
             }
         }
 
-        if (root["Edges"] is not JsonObject edges || blockers.Count == 0)
+        if (lines.Count == 0)
             return new CleanResult(0, skipped);
 
-        var removeKeys = new List<string>();
+        Geometry linework;
+        try
+        {
+            linework = UnaryUnionOp.Union(lines);
+        }
+        catch
+        {
+            linework = GeometryFactory.CreateMultiLineString(lines.Cast<LineString>().ToArray());
+        }
+
+        // Açık çizgiler 360 derece yuvarlak uçlu tamponla kaplanır.
+        Geometry obstacleArea = margin > 0
+            ? linework.Buffer(margin, 12)
+            : GeometryFactory.CreatePolygon();
+
+        // Birbirine bağlanan blocker çizgilerinin kapalı halkaları bulunur.
+        // Halkaların yalnızca çizgi kalınlığı değil, iç alanı da engeldir.
+        try
+        {
+            var polygonizer = new Polygonizer();
+            polygonizer.Add(linework);
+            var enclosed = polygonizer.GetPolygons().OfType<Polygon>().ToList();
+            if (enclosed.Count > 0)
+            {
+                var filled = UnaryUnionOp.Union(enclosed.Cast<Geometry>().ToList());
+                var expandedFilled = margin > 0 ? filled.Buffer(margin, 12) : filled;
+                obstacleArea = obstacleArea.IsEmpty
+                    ? expandedFilled
+                    : obstacleArea.Union(expandedFilled);
+            }
+        }
+        catch
+        {
+            // Açık çizgi tamponları yine de kullanılabilir; polygonize edilemeyen
+            // kapalı halkalar sessizce geçilmez, aşağıdaki Skip sayısına eklenir.
+            skipped++;
+        }
+
+        int changedNodes = 0;
+        foreach (var entry in nodes)
+        {
+            if (entry.Original is null || obstacleArea.IsEmpty ||
+                !entry.Original.EnvelopeInternal.Intersects(obstacleArea.EnvelopeInternal))
+                continue;
+
+            try
+            {
+                var clipped = entry.Original.Difference(obstacleArea);
+                if (clipped.Area >= entry.Original.Area - 1e-7)
+                    continue;
+
+                var parts = ExtractPolygons(clipped)
+                    .Where(p => p.Area > 1e-7)
+                    .OrderByDescending(p => p.Area)
+                    .ToList();
+
+                entry.Json["WalkableParts"] = SerializeParts(parts);
+
+                // Eski tek-poligon tüketicileri için yalnızca tek ve deliksiz
+                // sonuçta Vertices tutulur. Çoklu parça/delik varsa yanlış bir
+                // dolu alan göstermemek için Vertices boşaltılır; doğru geometri
+                // WalkableParts içinde eksiksiz saklanır.
+                if (parts.Count == 1 && parts[0].NumInteriorRings == 0)
+                    entry.Json["Vertices"] = SerializeRing(parts[0].ExteriorRing.Coordinates);
+                else
+                    entry.Json["Vertices"] = new JsonArray();
+
+                changedNodes++;
+            }
+            catch
+            {
+                skipped++;
+            }
+        }
+
+        int removedEdges = RemoveBlockedWalkEdges(root["Edges"], obstacleArea);
+        return new CleanResult(changedNodes + removedEdges, skipped);
+    }
+
+    private static int RemoveBlockedWalkEdges(JsonNode? node, Geometry obstacleArea)
+    {
+        if (node is not JsonObject edges || obstacleArea.IsEmpty)
+            return 0;
+
+        var remove = new List<string>();
         foreach (var pair in edges)
         {
             if (pair.Value is not JsonObject edge ||
                 !string.Equals((string?)edge["Type"], "walk", StringComparison.OrdinalIgnoreCase) ||
                 edge["Line"] is not JsonArray line ||
-                line.Count < 2 ||
-                !TryReadPoint(line[0], out var a) ||
-                !TryReadPoint(line[1], out var b) ||
-                (b - a).Length < 1e-6)
+                line.Count < 2)
                 continue;
 
-            if (blockers.Any(blocker => BlocksConnection(a, b, blocker, Math.Max(0, margin))))
-                removeKeys.Add(pair.Key);
+            var coordinates = new List<Coordinate>();
+            foreach (var point in line)
+            {
+                if (!TryReadPoint(point, out var coordinate))
+                {
+                    coordinates.Clear();
+                    break;
+                }
+                coordinates.Add(coordinate);
+            }
+
+            if (coordinates.Count < 2)
+                continue;
+
+            try
+            {
+                var portal = GeometryFactory.CreateLineString(coordinates.ToArray());
+                if (obstacleArea.Intersects(portal))
+                    remove.Add(pair.Key);
+            }
+            catch
+            {
+                // Bozuk portal verisini tahmin ederek değiştirme.
+            }
         }
 
-        foreach (var key in removeKeys)
+        foreach (var key in remove)
             edges.Remove(key);
 
-        return new CleanResult(removeKeys.Count, skipped);
+        return remove.Count;
     }
 
-    private static bool BlocksConnection(P a, P b, Blocker blocker, double margin)
+    private static List<Polygon> ExtractPolygons(Geometry geometry)
     {
-        // Portal çizgisi fiziksel engel sınırını kesiyorsa bağlantı kesinlikle kaldırılır.
-        if (SegmentsIntersect(a, b, blocker.Start, blocker.End))
-            return true;
-
-        // Sınırın yalnızca WalkablePoint tarafındaki 2B güvenlik bandı uygulanır.
-        // Portalın iki ucu da yürünebilir tarafta olmalı; engelin arka tarafı genişletilmez.
-        if (blocker.Side(a) < -1e-7 || blocker.Side(b) < -1e-7)
-            return false;
-
-        return SegmentDistance(a, b, blocker.Start, blocker.End) <= margin + 1e-7;
+        var result = new List<Polygon>();
+        switch (geometry)
+        {
+            case Polygon polygon:
+                result.Add(polygon);
+                break;
+            case MultiPolygon multi:
+                for (int i = 0; i < multi.NumGeometries; i++)
+                    if (multi.GetGeometryN(i) is Polygon part) result.Add(part);
+                break;
+            case GeometryCollection collection:
+                for (int i = 0; i < collection.NumGeometries; i++)
+                    result.AddRange(ExtractPolygons(collection.GetGeometryN(i)));
+                break;
+        }
+        return result;
     }
 
-    private static bool SegmentsIntersect(P a, P b, P c, P d)
+    private static JsonArray SerializeParts(IReadOnlyList<Polygon> polygons)
     {
-        static double Orient(P p, P q, P r) => (q - p).Cross(r - p);
-        static bool OnSegment(P p, P q, P r) =>
-            q.X >= Math.Min(p.X, r.X) - 1e-8 && q.X <= Math.Max(p.X, r.X) + 1e-8 &&
-            q.Y >= Math.Min(p.Y, r.Y) - 1e-8 && q.Y <= Math.Max(p.Y, r.Y) + 1e-8;
+        var result = new JsonArray();
+        foreach (var polygon in polygons)
+        {
+            var holes = new JsonArray();
+            for (int i = 0; i < polygon.NumInteriorRings; i++)
+                holes.Add(SerializeRing(polygon.GetInteriorRingN(i).Coordinates));
 
-        var o1 = Orient(a, b, c);
-        var o2 = Orient(a, b, d);
-        var o3 = Orient(c, d, a);
-        var o4 = Orient(c, d, b);
-
-        if (((o1 > 1e-8 && o2 < -1e-8) || (o1 < -1e-8 && o2 > 1e-8)) &&
-            ((o3 > 1e-8 && o4 < -1e-8) || (o3 < -1e-8 && o4 > 1e-8)))
-            return true;
-
-        return (Math.Abs(o1) <= 1e-8 && OnSegment(a, c, b)) ||
-               (Math.Abs(o2) <= 1e-8 && OnSegment(a, d, b)) ||
-               (Math.Abs(o3) <= 1e-8 && OnSegment(c, a, d)) ||
-               (Math.Abs(o4) <= 1e-8 && OnSegment(c, b, d));
+            result.Add(new JsonObject
+            {
+                ["Outer"] = SerializeRing(polygon.ExteriorRing.Coordinates),
+                ["Holes"] = holes
+            });
+        }
+        return result;
     }
 
-    private static double SegmentDistance(P a, P b, P c, P d)
+    private static JsonArray SerializeRing(IReadOnlyList<Coordinate> coordinates)
     {
-        if (SegmentsIntersect(a, b, c, d)) return 0;
-        return Math.Min(
-            Math.Min(PointSegmentDistance(a, c, d), PointSegmentDistance(b, c, d)),
-            Math.Min(PointSegmentDistance(c, a, b), PointSegmentDistance(d, a, b)));
+        var result = new JsonArray();
+        int count = coordinates.Count;
+        if (count > 1 && coordinates[0].Equals2D(coordinates[^1]))
+            count--;
+
+        for (int i = 0; i < count; i++)
+        {
+            result.Add(new JsonObject
+            {
+                ["X"] = coordinates[i].X,
+                ["Y"] = coordinates[i].Y
+            });
+        }
+        return result;
     }
 
-    private static double PointSegmentDistance(P p, P a, P b)
+    private static IEnumerable<NodeEntry> EnumerateNodes(JsonNode? node)
     {
-        var ab = b - a;
-        var lengthSquared = ab.Dot(ab);
-        if (lengthSquared < 1e-12) return (p - a).Length;
-        var t = Math.Clamp((p - a).Dot(ab) / lengthSquared, 0, 1);
-        return (p - (a + ab * t)).Length;
+        if (node is JsonObject obj)
+        {
+            foreach (var pair in obj)
+                if (pair.Value is JsonObject item)
+                    yield return CreateNodeEntry(pair.Key, item);
+        }
+        else if (node is JsonArray array)
+        {
+            for (int i = 0; i < array.Count; i++)
+                if (array[i] is JsonObject item)
+                    yield return CreateNodeEntry(i.ToString(), item);
+        }
     }
 
-    private static IEnumerable<JsonObject> EnumerateObjects(JsonNode? node) => node switch
+    private static NodeEntry CreateNodeEntry(string id, JsonObject node)
     {
-        JsonObject obj => obj.Select(p => p.Value).OfType<JsonObject>(),
-        JsonArray array => array.OfType<JsonObject>(),
-        _ => Enumerable.Empty<JsonObject>()
-    };
+        Polygon? polygon = null;
+        if (string.Equals((string?)node["Kind"], "terrain", StringComparison.OrdinalIgnoreCase) &&
+            node["Vertices"] is JsonArray vertices)
+        {
+            var coordinates = new List<Coordinate>();
+            foreach (var item in vertices)
+            {
+                if (!TryReadPoint(item, out var point))
+                {
+                    coordinates.Clear();
+                    break;
+                }
+                coordinates.Add(point);
+            }
 
-    private static bool TryReadPoint(JsonNode? node, out P point)
+            if (coordinates.Count >= 3)
+            {
+                if (!coordinates[0].Equals2D(coordinates[^1]))
+                    coordinates.Add(new Coordinate(coordinates[0]));
+                try
+                {
+                    var ring = GeometryFactory.CreateLinearRing(coordinates.ToArray());
+                    polygon = GeometryFactory.CreatePolygon(ring);
+                    if (!polygon.IsValid)
+                        polygon = (Polygon)polygon.Buffer(0);
+                }
+                catch
+                {
+                    polygon = null;
+                }
+            }
+        }
+
+        return new NodeEntry(id, node, polygon);
+    }
+
+    private static Coordinate Snap(Coordinate point) =>
+        new(Math.Round(point.X, 2), Math.Round(point.Y, 2));
+
+    private static bool TryReadPoint(JsonNode? node, out Coordinate point)
     {
-        point = default;
+        point = new Coordinate();
         if (node is not JsonObject obj ||
             !TryNumber(obj["X"], out var x) ||
             !TryNumber(obj["Y"], out var y))
             return false;
 
-        point = new P(x, y);
+        point = new Coordinate(x, y);
         return true;
     }
 
     private static bool TryNumber(JsonNode? node, out double value)
     {
         value = 0;
-        return node is JsonValue json && json.TryGetValue<double>(out value);
+        if (node is not JsonValue json)
+            return false;
+
+        if (json.TryGetValue<double>(out value)) return true;
+        if (json.TryGetValue<long>(out var integer))
+        {
+            value = integer;
+            return true;
+        }
+        return false;
     }
 }
