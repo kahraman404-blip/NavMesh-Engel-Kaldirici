@@ -42,8 +42,10 @@ internal static class ObstacleCleaner
 
             try
             {
-                var interior = BuildCellObstacleArea(entry.Original, segments);
-                var band = BuildBlockerBand(segments, Math.Max(0.0, characterRadius));
+                // Karakter çapından daha küçük uç açıklıkları kapatılır.
+                var gapConnections = BuildGapConnections(segments, Math.Max(0.0, characterRadius) * 2.0);
+                var interior = BuildCellObstacleArea(entry.Original, segments, gapConnections);
+                var band = BuildBlockerBand(segments, gapConnections, Math.Max(0.0, characterRadius));
                 var blocked = UnaryUnionOp.Union(new Geometry[] { interior, band });
                 if (blocked.IsEmpty || blocked.Area <= 1e-7)
                     continue;
@@ -430,16 +432,74 @@ internal static class ObstacleCleaner
     }
 
     // Her blocker çizgisinin çevresine BlockerBand kadar uzanan düz uçlu bant.
-    private static Geometry BuildBlockerBand(IReadOnlyList<BlockerSegment> segments, double characterRadius)
+    private static Geometry BuildBlockerBand(
+        IReadOnlyList<BlockerSegment> segments,
+        IReadOnlyList<LineString> gapConnections,
+        double characterRadius)
     {
         if (segments.Count == 0)
             return GeometryFactory.CreatePolygon();
 
         var bands = segments
-            .Select(segment => segment.Line.Buffer(characterRadius, 8, EndCapStyle.Flat))
+            .Select(segment => (Geometry)segment.Line.Buffer(characterRadius, 8, EndCapStyle.Flat))
+            .Concat(gapConnections.Select(line => (Geometry)line.Buffer(characterRadius, 8, EndCapStyle.Flat)))
             .ToList();
 
         return UnaryUnionOp.Union(bands);
+    }
+
+    // Birbirine karakter çapından daha yakın, henüz eşleşmemiş blocker uçlarını
+    // en kısa mesafeden başlayarak bire bir bağlar. Böylece küçük açıklıklar
+    // kapatılırken aynı ucun birden fazla çizgiye bağlanması önlenir.
+    private static List<LineString> BuildGapConnections(
+        IReadOnlyList<BlockerSegment> segments,
+        double maximumGap)
+    {
+        var connections = new List<LineString>();
+        if (maximumGap <= 1e-7 || segments.Count < 2)
+            return connections;
+
+        var endpoints = new List<(int SegmentIndex, Coordinate Point)>();
+        for (int i = 0; i < segments.Count; i++)
+        {
+            var coordinates = segments[i].Line.Coordinates;
+            endpoints.Add((i, coordinates[0]));
+            endpoints.Add((i, coordinates[^1]));
+        }
+
+        var candidates = new List<(int A, int B, double Distance)>();
+        for (int i = 0; i < endpoints.Count; i++)
+        {
+            for (int j = i + 1; j < endpoints.Count; j++)
+            {
+                if (endpoints[i].SegmentIndex == endpoints[j].SegmentIndex)
+                    continue;
+
+                double distance = endpoints[i].Point.Distance(endpoints[j].Point);
+                if (distance > 1e-7 && distance <= maximumGap)
+                    candidates.Add((i, j, distance));
+            }
+        }
+
+        var used = new HashSet<int>();
+        foreach (var candidate in candidates.OrderBy(item => item.Distance))
+        {
+            if (!used.Add(candidate.A))
+                continue;
+            if (!used.Add(candidate.B))
+            {
+                used.Remove(candidate.A);
+                continue;
+            }
+
+            connections.Add(GeometryFactory.CreateLineString(new[]
+            {
+                new Coordinate(endpoints[candidate.A].Point),
+                new Coordinate(endpoints[candidate.B].Point)
+            }));
+        }
+
+        return connections;
     }
 
     // Segmentin, WalkablePoint'in bulunduğu yanında SeedOffset kadar kaydırılmış
@@ -460,7 +520,10 @@ internal static class ObstacleCleaner
     // - bir blocker çizgisine sınır olarak değiyor ama hiçbir örnek noktası
     //   yoksa engel tarafıdır ve NavMesh'ten çıkarılır.
     // Blocker'a hiç değmeyen yüzler (yalnızca hücre kenarıyla sınırlı) korunur.
-    private static Geometry BuildCellObstacleArea(Polygon cell, IReadOnlyList<BlockerSegment> segments)
+    private static Geometry BuildCellObstacleArea(
+        Polygon cell,
+        IReadOnlyList<BlockerSegment> segments,
+        IReadOnlyList<LineString> gapConnections)
     {
         var ring = cell.ExteriorRing.Coordinates;
         var linework = new List<Geometry>(ring.Length + segments.Count);
@@ -468,6 +531,8 @@ internal static class ObstacleCleaner
             linework.Add(GeometryFactory.CreateLineString(new[] { ring[i], ring[i + 1] }));
         foreach (var segment in segments)
             linework.Add(segment.Line);
+        foreach (var connection in gapConnections)
+            linework.Add(connection);
 
         Geometry noded = UnaryUnionOp.Union(linework);
         var polygonizer = new Polygonizer();
