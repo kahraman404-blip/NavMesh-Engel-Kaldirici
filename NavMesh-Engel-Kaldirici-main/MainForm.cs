@@ -12,7 +12,6 @@ public sealed class MainForm : Form
     private readonly ComboBox regionBox = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 150 };
     private readonly CheckBox showMesh = new() { Text = "NavMesh", Checked = true, AutoSize = true };
     private readonly CheckBox showBlockers = new() { Text = "Engel sınırları", Checked = true, AutoSize = true };
-    private readonly NumericUpDown characterRadius = new() { Minimum = 0.1M, Maximum = 5M, DecimalPlaces = 2, Increment = 0.1M, Value = 0.5M, Width = 68 };
     private readonly Label status = new() { AutoSize = true, Text = "Navigation klasörü bekleniyor." };
     private readonly Canvas canvas = new();
     private string? rootPath;
@@ -35,8 +34,6 @@ public sealed class MainForm : Form
         toolbar.Controls.Add(regionBox);
         toolbar.Controls.Add(showMesh);
         toolbar.Controls.Add(showBlockers);
-        toolbar.Controls.Add(new Label { Text = "Karakter yarıçapı:", AutoSize = true, Padding = new Padding(10, 8, 0, 0) });
-        toolbar.Controls.Add(characterRadius);
         toolbar.Controls.Add(new Label { Text = "Yakınlaştırmak için fare tekerleği", AutoSize = true, Padding = new Padding(10, 8, 0, 0) });
         var footer = new Panel { Dock = DockStyle.Bottom, Height = 30, Padding = new Padding(8, 5, 8, 0) };
         footer.Controls.Add(status);
@@ -98,7 +95,7 @@ public sealed class MainForm : Form
             {
                 var json = JsonNode.Parse(File.ReadAllText(file))
                     ?? throw new InvalidDataException($"JSON boş: {Path.GetFileName(file)}");
-                total += ObstacleCleaner.ProcessRegion(json, (double)characterRadius.Value);
+                total += ObstacleCleaner.ProcessRegion(json);
                 var outputFile = Path.Combine(outputRegions, Path.GetFileName(file));
                 File.WriteAllText(outputFile, json.ToJsonString(new JsonSerializerOptions { WriteIndented = false }));
             }
@@ -145,7 +142,7 @@ public sealed class MainForm : Form
             // Önceden temizlenmiş çıktı tekrar girdi olarak kullanılmaz.
             var json = JsonNode.Parse(File.ReadAllText(sourceFile))
                 ?? throw new InvalidDataException($"JSON boş: {Path.GetFileName(sourceFile)}");
-            var result = ObstacleCleaner.ProcessRegion(json, (double)characterRadius.Value);
+            var result = ObstacleCleaner.ProcessRegion(json);
 
             var outputFile = Path.Combine(outputRegions, Path.GetFileName(sourceFile));
             File.WriteAllText(outputFile, json.ToJsonString(new JsonSerializerOptions { WriteIndented = false }));
