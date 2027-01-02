@@ -54,7 +54,10 @@ internal static class ObstacleCleaner
         }
 
         if (lines.Count == 0)
+        {
+            RemoveBlockerData(nodes);
             return new CleanResult(0, skipped);
+        }
 
         Geometry linework;
         try
@@ -136,7 +139,18 @@ internal static class ObstacleCleaner
 
         int removedEdges = RemoveBlockedWalkEdges(root["Edges"], obstacleArea);
         int splitNodes = RewriteDisconnectedNodes(root["Nodes"], root["Edges"], disconnectedNodes);
+
+        // Blockers yalnızca kesim geometrisini üretmek için kaynak veridir.
+        // Temizlenmiş çıktıda engel segmentlerinin kendisi tutulmaz.
+        RemoveBlockerData(nodes);
+
         return new CleanResult(changedNodes + removedEdges + splitNodes, skipped);
+    }
+
+    private static void RemoveBlockerData(IEnumerable<NodeEntry> nodes)
+    {
+        foreach (var entry in nodes)
+            entry.Json.Remove("Blockers");
     }
 
     // Tek Node içinde birbirinden kopuk yürünebilir adalar oluştuysa Node'u
