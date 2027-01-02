@@ -140,8 +140,10 @@ internal static class ObstacleCleaner
         int removedEdges = RemoveBlockedWalkEdges(root["Edges"], obstacleArea);
         int splitNodes = RewriteDisconnectedNodes(root["Nodes"], root["Edges"], disconnectedNodes);
 
-        // Blockers yalnızca kesim geometrisini üretmek için kaynak veridir.
-        // Temizlenmiş çıktıda engel segmentlerinin kendisi tutulmaz.
+        // Node bölme sırasında oluşturulan kopyalar da kaynak Blockers alanını
+        // DeepClone ile taşıyabilir. Bu nedenle son temizlik, yeni Nodes ağacında
+        // (orijinal ve oluşturulan tüm Node kayıtlarında) tekrar uygulanır.
+        RemoveBlockerData(root["Nodes"]);
         RemoveBlockerData(nodes);
 
         return new CleanResult(changedNodes + removedEdges + splitNodes, skipped);
@@ -151,6 +153,24 @@ internal static class ObstacleCleaner
     {
         foreach (var entry in nodes)
             entry.Json.Remove("Blockers");
+    }
+
+    private static void RemoveBlockerData(JsonNode? nodesNode)
+    {
+        if (nodesNode is JsonObject nodesObject)
+        {
+            foreach (var item in nodesObject.ToList())
+            {
+                if (item.Value is JsonObject node)
+                    node.Remove("Blockers");
+            }
+        }
+        else if (nodesNode is JsonArray nodesArray)
+        {
+            foreach (var item in nodesArray)
+                if (item is JsonObject node)
+                    node.Remove("Blockers");
+        }
     }
 
     // Tek Node içinde birbirinden kopuk yürünebilir adalar oluştuysa Node'u
