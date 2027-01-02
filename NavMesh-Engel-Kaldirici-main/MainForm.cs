@@ -11,7 +11,6 @@ public sealed class MainForm : Form
     private readonly CheckBox showNpcs = new() { Text = "NPC konumları", Checked = true, AutoSize = true };
     private readonly CheckBox showTeleports = new() { Text = "Teleportlar", Checked = true, AutoSize = true };
     private readonly List<NpcPosition> npcPositions = new();
-    private readonly List<TeleportPoint> teleportPoints = new();
     private readonly Label status = new() { AutoSize = true, Text = "Navigation klasörü bekleniyor." };
     private readonly Canvas canvas = new();
     private string? rootPath;
@@ -46,7 +45,6 @@ public sealed class MainForm : Form
         showNpcs.CheckedChanged += (_, _) => canvas.Invalidate();
         showTeleports.CheckedChanged += (_, _) => canvas.Invalidate();
         LoadNpcPositions();
-        LoadTeleportPoints();
         canvas.PaintScene = DrawScene;
     }
 
@@ -79,38 +77,6 @@ public sealed class MainForm : Form
         catch (Exception ex)
         {
             MessageBox.Show(this, $"NPC konum verileri okunamadı:\n{ex.Message}", "NPC verisi", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-        }
-    }
-
-    private void LoadTeleportPoints()
-    {
-        var path = Path.Combine(AppContext.BaseDirectory, "Data", "World", "Teleports", "points.json");
-        if (!File.Exists(path)) return;
-
-        try
-        {
-            using var document = JsonDocument.Parse(File.ReadAllText(path));
-            if (document.RootElement.ValueKind != JsonValueKind.Array) return;
-
-            foreach (var item in document.RootElement.EnumerateArray())
-            {
-                if (!item.TryGetProperty("region", out var regionValue) ||
-                    !item.TryGetProperty("x", out var xValue) ||
-                    !item.TryGetProperty("z", out var zValue) ||
-                    !regionValue.TryGetInt32(out var region) ||
-                    !xValue.TryGetDouble(out var x) ||
-                    !zValue.TryGetDouble(out var z))
-                    continue;
-
-                var id = item.TryGetProperty("id", out var idValue) && idValue.TryGetInt32(out var parsedId) ? parsedId : 0;
-                var name = item.TryGetProperty("name", out var nameValue) ? nameValue.GetString() ?? "" : "";
-                var code = item.TryGetProperty("code", out var codeValue) ? codeValue.GetString() ?? "" : "";
-                teleportPoints.Add(new TeleportPoint(id, region, x, z, name, code));
-            }
-        }
-        catch (Exception ex)
-        {
-            MessageBox.Show(this, $"Teleport konum verileri okunamadı:\n{ex.Message}", "Teleport verisi", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
 
@@ -170,15 +136,18 @@ public sealed class MainForm : Form
             ? selectedRegion
             : int.MinValue;
         var regionNpcs = showNpcs.Checked ? npcPositions.Where(n => n.Region == regionId).ToList() : new List<NpcPosition>();
-        var regionTeleports = showTeleports.Checked ? teleportPoints.Where(t => t.Region == regionId).ToList() : new List<TeleportPoint>();
+        // Teleport positions come from the selected NavMesh region itself. Their X/Y
+        // values are already in the same coordinate system as the mesh polygons.
+        var regionTeleports = showTeleports.Checked
+            ? current.Nodes.Where(n => string.Equals(n.Kind, "teleport", StringComparison.OrdinalIgnoreCase)).ToList()
+            : new List<NodeData>();
 
         // Include world markers in the viewport bounds; otherwise points outside the
         // NavMesh polygon bounds are mapped off-screen and appear to be missing.
         var points = current.Nodes.SelectMany(n => n.WalkableParts.SelectMany(p => p))
             .Concat(current.Nodes.SelectMany(n => n.WalkableHoles.SelectMany(p => p)))
             .Concat(current.Nodes.SelectMany(n => n.Vertices))
-            .Concat(regionNpcs.Select(n => new Point2(n.X, n.Z)))
-            .Concat(regionTeleports.Select(t => new Point2(t.X, t.Z))).ToList();
+            .ToList();
         if (points.Count == 0) points = current.Nodes.Select(n => new Point2(n.X, n.Y)).ToList();
         var minX = points.Min(p => p.X); var maxX = points.Max(p => p.X);
         var minY = points.Min(p => p.Y); var maxY = points.Max(p => p.Y);
@@ -235,7 +204,7 @@ public sealed class MainForm : Form
         {
             foreach (var teleport in regionTeleports)
             {
-                var p = Map(new Point2(teleport.X, teleport.Z));
+                var p = Map(new Point2(teleport.X, teleport.Y));
                 const float markerSize = 10f;
                 g.FillEllipse(teleportBrush, p.X - markerSize / 2, p.Y - markerSize / 2, markerSize, markerSize);
                 g.DrawEllipse(teleportOutline, p.X - markerSize / 2, p.Y - markerSize / 2, markerSize, markerSize);
@@ -297,13 +266,23 @@ internal sealed class NodeData
 {
     public double X { get; private set; }
     public double Y { get; private set; }
+    public double Height { get; private set; }
+    public int Region { get; private set; }
+    public string Kind { get; private set; } = "";
     public List<Point2> Vertices { get; } = new();
     public List<List<Point2>> WalkableParts { get; } = new();
     public List<List<Point2>> WalkableHoles { get; } = new();
 
     public static NodeData Parse(JsonElement json)
     {
-        var n = new NodeData { X = Number(json, "X"), Y = Number(json, "Y") };
+        var n = new NodeData
+        {
+            X = Number(json, "X"),
+            Y = Number(json, "Y"),
+            Height = Number(json, "Height"),
+            Region = (int)Number(json, "Region"),
+            Kind = json.TryGetProperty("Kind", out var kind) ? kind.GetString() ?? "" : ""
+        };
         if (json.TryGetProperty("Vertices", out var vertices) && vertices.ValueKind == JsonValueKind.Array)
             foreach (var v in vertices.EnumerateArray()) n.Vertices.Add(new Point2(Number(v, "X"), Number(v, "Y")));
         if (json.TryGetProperty("WalkableParts", out var parts) && parts.ValueKind == JsonValueKind.Array)
