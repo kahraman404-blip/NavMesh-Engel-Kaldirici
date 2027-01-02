@@ -102,6 +102,7 @@ internal static class ObstacleCleaner
     private static int WeldMeshVertices(JsonNode? nodesNode, JsonNode? edgesNode)
     {
         int changed = 0;
+        var buckets = new Dictionary<(long X, long Y), List<Coordinate>>();
 
         void SnapPoint(JsonNode? pointNode)
         {
@@ -110,14 +111,43 @@ internal static class ObstacleCleaner
                 !TryNumber(point["Y"], out double y))
                 return;
 
-            double snappedX = Math.Round(x / VertexWeldTolerance, MidpointRounding.AwayFromZero) * VertexWeldTolerance;
-            double snappedY = Math.Round(y / VertexWeldTolerance, MidpointRounding.AwayFromZero) * VertexWeldTolerance;
-            if (Math.Abs(snappedX - x) <= 1e-12 && Math.Abs(snappedY - y) <= 1e-12)
-                return;
+            long cellX = (long)Math.Floor(x / VertexWeldTolerance);
+            long cellY = (long)Math.Floor(y / VertexWeldTolerance);
+            Coordinate? match = null;
+            double bestDistance = VertexWeldTolerance;
 
-            point["X"] = snappedX;
-            point["Y"] = snappedY;
-            changed++;
+            for (long dx = -1; dx <= 1; dx++)
+            for (long dy = -1; dy <= 1; dy++)
+            {
+                if (!buckets.TryGetValue((cellX + dx, cellY + dy), out var candidates))
+                    continue;
+
+                foreach (var candidate in candidates)
+                {
+                    double distance = candidate.Distance(new Coordinate(x, y));
+                    if (distance <= bestDistance)
+                    {
+                        bestDistance = distance;
+                        match = candidate;
+                    }
+                }
+            }
+
+            if (match is null)
+            {
+                match = new Coordinate(x, y);
+                if (!buckets.TryGetValue((cellX, cellY), out var list))
+                    buckets[(cellX, cellY)] = list = new List<Coordinate>();
+                list.Add(match);
+                return;
+            }
+
+            if (Math.Abs(match.X - x) > 1e-12 || Math.Abs(match.Y - y) > 1e-12)
+            {
+                point["X"] = match.X;
+                point["Y"] = match.Y;
+                changed++;
+            }
         }
 
         void SnapPointArray(JsonNode? arrayNode)
@@ -127,38 +157,27 @@ internal static class ObstacleCleaner
                     SnapPoint(point);
         }
 
-        if (nodesNode is JsonObject nodes)
+        IEnumerable<JsonObject> EnumerateNodeObjects(JsonNode? node)
         {
-            foreach (var node in nodes.Select(pair => pair.Value).OfType<JsonObject>())
-            {
-                SnapPointArray(node["Vertices"]);
-                if (node["WalkableParts"] is not JsonArray parts)
-                    continue;
-
-                foreach (var part in parts.OfType<JsonObject>())
-                {
-                    SnapPointArray(part["Outer"]);
-                    if (part["Holes"] is JsonArray holes)
-                        foreach (var hole in holes)
-                            SnapPointArray(hole);
-                }
-            }
+            if (node is JsonObject objectNodes)
+                return objectNodes.Select(pair => pair.Value).OfType<JsonObject>();
+            if (node is JsonArray arrayNodes)
+                return arrayNodes.OfType<JsonObject>();
+            return Enumerable.Empty<JsonObject>();
         }
-        else if (nodesNode is JsonArray nodeArray)
-        {
-            foreach (var node in nodeArray.OfType<JsonObject>())
-            {
-                SnapPointArray(node["Vertices"]);
-                if (node["WalkableParts"] is not JsonArray parts)
-                    continue;
 
-                foreach (var part in parts.OfType<JsonObject>())
-                {
-                    SnapPointArray(part["Outer"]);
-                    if (part["Holes"] is JsonArray holes)
-                        foreach (var hole in holes)
-                            SnapPointArray(hole);
-                }
+        foreach (var node in EnumerateNodeObjects(nodesNode))
+        {
+            SnapPointArray(node["Vertices"]);
+            if (node["WalkableParts"] is not JsonArray parts)
+                continue;
+
+            foreach (var part in parts.OfType<JsonObject>())
+            {
+                SnapPointArray(part["Outer"]);
+                if (part["Holes"] is JsonArray holes)
+                    foreach (var hole in holes)
+                        SnapPointArray(hole);
             }
         }
 
