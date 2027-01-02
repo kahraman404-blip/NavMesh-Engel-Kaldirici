@@ -12,6 +12,8 @@ public sealed class MainForm : Form
     private readonly ComboBox regionBox = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 150 };
     private readonly CheckBox showMesh = new() { Text = "NavMesh", Checked = true, AutoSize = true };
     private readonly CheckBox showBlockers = new() { Text = "Engel sınırları", Checked = true, AutoSize = true };
+    private readonly CheckBox showNpcs = new() { Text = "NPC konumları", Checked = true, AutoSize = true };
+    private readonly List<NpcPosition> npcPositions = new();
     private readonly Label status = new() { AutoSize = true, Text = "Navigation klasörü bekleniyor." };
     private readonly Canvas canvas = new();
     private string? rootPath;
@@ -34,6 +36,7 @@ public sealed class MainForm : Form
         toolbar.Controls.Add(regionBox);
         toolbar.Controls.Add(showMesh);
         toolbar.Controls.Add(showBlockers);
+        toolbar.Controls.Add(showNpcs);
         toolbar.Controls.Add(new Label { Text = "Yakınlaştırmak için fare tekerleği", AutoSize = true, Padding = new Padding(10, 8, 0, 0) });
         var footer = new Panel { Dock = DockStyle.Bottom, Height = 30, Padding = new Padding(8, 5, 8, 0) };
         footer.Controls.Add(status);
@@ -48,7 +51,41 @@ public sealed class MainForm : Form
         regionBox.SelectedIndexChanged += (_, _) => LoadSelectedRegion();
         showMesh.CheckedChanged += (_, _) => canvas.Invalidate();
         showBlockers.CheckedChanged += (_, _) => canvas.Invalidate();
+        showNpcs.CheckedChanged += (_, _) => canvas.Invalidate();
+        LoadNpcPositions();
         canvas.PaintScene = DrawScene;
+    }
+
+    private void LoadNpcPositions()
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "Data", "World", "Npcs", "positions.json");
+        if (!File.Exists(path)) return;
+
+        try
+        {
+            using var document = JsonDocument.Parse(File.ReadAllText(path));
+            if (document.RootElement.ValueKind != JsonValueKind.Array) return;
+
+            foreach (var item in document.RootElement.EnumerateArray())
+            {
+                if (!item.TryGetProperty("region", out var regionValue) ||
+                    !item.TryGetProperty("x", out var xValue) ||
+                    !item.TryGetProperty("z", out var zValue) ||
+                    !regionValue.TryGetInt32(out var region) ||
+                    !xValue.TryGetDouble(out var x) ||
+                    !zValue.TryGetDouble(out var z))
+                    continue;
+
+                var id = item.TryGetProperty("id", out var idValue) && idValue.TryGetInt32(out var parsedId)
+                    ? parsedId
+                    : 0;
+                npcPositions.Add(new NpcPosition(id, region, x, z));
+            }
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"NPC konum verileri okunamadı:\n{ex.Message}", "NPC verisi", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
     }
 
     private void OpenNavigation()
@@ -241,9 +278,25 @@ public sealed class MainForm : Form
                 g.DrawLine(pen, Map(blocker.Start), Map(blocker.End));
         }
 
+        if (showNpcs.Checked && int.TryParse(regionBox.SelectedItem?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var regionId))
+        {
+            var regionNpcs = npcPositions.Where(n => n.Region == regionId).ToList();
+            using var npcBrush = new SolidBrush(Color.Gold);
+            using var npcOutline = new Pen(Color.FromArgb(35, 25, 10), 1.2f);
+            foreach (var npc in regionNpcs)
+            {
+                var p = Map(new Point2(npc.X, npc.Z));
+                const float markerSize = 7f;
+                g.FillEllipse(npcBrush, p.X - markerSize / 2, p.Y - markerSize / 2, markerSize, markerSize);
+                g.DrawEllipse(npcOutline, p.X - markerSize / 2, p.Y - markerSize / 2, markerSize, markerSize);
+            }
+        }
+
         using var info = new SolidBrush(Color.WhiteSmoke);
         g.DrawString($"Bölge: {regionBox.SelectedItem}   |   Node: {current.Nodes.Count:N0}", Font, info, 12, 10);
     }
+
+    private sealed record NpcPosition(int Id, int Region, double X, double Z);
 
     private sealed class Canvas : Panel
     {
