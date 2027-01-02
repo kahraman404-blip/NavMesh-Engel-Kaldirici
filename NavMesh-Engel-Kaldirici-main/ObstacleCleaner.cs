@@ -94,67 +94,28 @@ internal static class ObstacleCleaner
         return new CleanResult(changedNodes + removedEdges + splitNodes + weldedVertices, skipped);
     }
 
-    // Kesimden sonra tüm komşu mesh poligonlarının köşe koordinatlarını
-    // ortak bir hassasiyete getirir. Tolerans kasıtlı olarak çok küçüktür;
-    // gerçek geçitleri veya engel boşluklarını kapatmak için kullanılmaz.
+    // Birbirine tolerans mesafesinden yakın tüm mesh köşelerini kümeler.
+    // Aynı kümeye giren köşeler tek bir ortak koordinata taşınır.
+    // İşlem Nodes, WalkableParts ve Edges koordinatlarının tamamına uygulanır.
     private const double VertexWeldTolerance = 0.001;
 
     private static int WeldMeshVertices(JsonNode? nodesNode, JsonNode? edgesNode)
     {
-        int changed = 0;
-        var buckets = new Dictionary<(long X, long Y), List<Coordinate>>();
+        var points = new List<JsonObject>();
 
-        void SnapPoint(JsonNode? pointNode)
+        void CollectPoint(JsonNode? node)
         {
-            if (pointNode is not JsonObject point ||
-                !TryNumber(point["X"], out double x) ||
-                !TryNumber(point["Y"], out double y))
-                return;
-
-            long cellX = (long)Math.Floor(x / VertexWeldTolerance);
-            long cellY = (long)Math.Floor(y / VertexWeldTolerance);
-            Coordinate? match = null;
-            double bestDistance = VertexWeldTolerance;
-
-            for (long dx = -1; dx <= 1; dx++)
-            for (long dy = -1; dy <= 1; dy++)
-            {
-                if (!buckets.TryGetValue((cellX + dx, cellY + dy), out var candidates))
-                    continue;
-
-                foreach (var candidate in candidates)
-                {
-                    double distance = candidate.Distance(new Coordinate(x, y));
-                    if (distance <= bestDistance)
-                    {
-                        bestDistance = distance;
-                        match = candidate;
-                    }
-                }
-            }
-
-            if (match is null)
-            {
-                match = new Coordinate(x, y);
-                if (!buckets.TryGetValue((cellX, cellY), out var list))
-                    buckets[(cellX, cellY)] = list = new List<Coordinate>();
-                list.Add(match);
-                return;
-            }
-
-            if (Math.Abs(match.X - x) > 1e-12 || Math.Abs(match.Y - y) > 1e-12)
-            {
-                point["X"] = match.X;
-                point["Y"] = match.Y;
-                changed++;
-            }
+            if (node is JsonObject point &&
+                TryNumber(point["X"], out _) &&
+                TryNumber(point["Y"], out _))
+                points.Add(point);
         }
 
-        void SnapPointArray(JsonNode? arrayNode)
+        void CollectPointArray(JsonNode? node)
         {
-            if (arrayNode is JsonArray points)
-                foreach (var point in points)
-                    SnapPoint(point);
+            if (node is JsonArray array)
+                foreach (var item in array)
+                    CollectPoint(item);
         }
 
         IEnumerable<JsonObject> EnumerateNodeObjects(JsonNode? node)
@@ -168,22 +129,124 @@ internal static class ObstacleCleaner
 
         foreach (var node in EnumerateNodeObjects(nodesNode))
         {
-            SnapPointArray(node["Vertices"]);
+            CollectPointArray(node["Vertices"]);
             if (node["WalkableParts"] is not JsonArray parts)
                 continue;
 
             foreach (var part in parts.OfType<JsonObject>())
             {
-                SnapPointArray(part["Outer"]);
+                CollectPointArray(part["Outer"]);
                 if (part["Holes"] is JsonArray holes)
                     foreach (var hole in holes)
-                        SnapPointArray(hole);
+                        CollectPointArray(hole);
             }
         }
 
         if (edgesNode is JsonObject edges)
             foreach (var edge in edges.Select(pair => pair.Value).OfType<JsonObject>())
-                SnapPointArray(edge["Line"]);
+                CollectPointArray(edge["Line"]);
+
+        if (points.Count < 2)
+            return 0;
+
+        var coordinates = new Coordinate[points.Count];
+        var parent = new int[points.Count];
+        var rank = new byte[points.Count];
+
+        for (int i = 0; i < points.Count; i++)
+        {
+            TryNumber(points[i]["X"], out double x);
+            TryNumber(points[i]["Y"], out double y);
+            coordinates[i] = new Coordinate(x, y);
+            parent[i] = i;
+        }
+
+        int Find(int value)
+        {
+            while (parent[value] != value)
+            {
+                parent[value] = parent[parent[value]];
+                value = parent[value];
+            }
+            return value;
+        }
+
+        void Union(int a, int b)
+        {
+            int rootA = Find(a);
+            int rootB = Find(b);
+            if (rootA == rootB)
+                return;
+
+            if (rank[rootA] < rank[rootB])
+                parent[rootA] = rootB;
+            else if (rank[rootA] > rank[rootB])
+                parent[rootB] = rootA;
+            else
+            {
+                parent[rootB] = rootA;
+                rank[rootA]++;
+            }
+        }
+
+        // Komşu hücrelerdeki noktaları da kontrol ederek hücre sınırını aşan
+        // yakın köşelerin kaçırılmasını önle.
+        var buckets = new Dictionary<(long X, long Y), List<int>>();
+        double toleranceSquared = VertexWeldTolerance * VertexWeldTolerance;
+
+        for (int i = 0; i < coordinates.Length; i++)
+        {
+            var point = coordinates[i];
+            long cellX = (long)Math.Floor(point.X / VertexWeldTolerance);
+            long cellY = (long)Math.Floor(point.Y / VertexWeldTolerance);
+
+            for (long dx = -1; dx <= 1; dx++)
+            for (long dy = -1; dy <= 1; dy++)
+            {
+                if (!buckets.TryGetValue((cellX + dx, cellY + dy), out var candidates))
+                    continue;
+
+                foreach (int candidate in candidates)
+                {
+                    double x = point.X - coordinates[candidate].X;
+                    double y = point.Y - coordinates[candidate].Y;
+                    if (x * x + y * y <= toleranceSquared)
+                        Union(i, candidate);
+                }
+            }
+
+            if (!buckets.TryGetValue((cellX, cellY), out var bucket))
+                buckets[(cellX, cellY)] = bucket = new List<int>();
+            bucket.Add(i);
+        }
+
+        // Küme başına tek temsilci koordinat üret. Böylece ikiden fazla köşe
+        // birbirine yakınsa hepsi aynı noktaya oturur.
+        var sums = new Dictionary<int, (double X, double Y, int Count)>();
+        for (int i = 0; i < coordinates.Length; i++)
+        {
+            int root = Find(i);
+            sums.TryGetValue(root, out var sum);
+            sums[root] = (sum.X + coordinates[i].X, sum.Y + coordinates[i].Y, sum.Count + 1);
+        }
+
+        int changed = 0;
+        for (int i = 0; i < points.Count; i++)
+        {
+            var sum = sums[Find(i)];
+            if (sum.Count < 2)
+                continue;
+
+            double x = sum.X / sum.Count;
+            double y = sum.Y / sum.Count;
+            if (Math.Abs(coordinates[i].X - x) <= 1e-12 &&
+                Math.Abs(coordinates[i].Y - y) <= 1e-12)
+                continue;
+
+            points[i]["X"] = x;
+            points[i]["Y"] = y;
+            changed++;
+        }
 
         return changed;
     }
