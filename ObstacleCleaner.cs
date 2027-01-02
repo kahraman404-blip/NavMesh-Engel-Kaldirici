@@ -95,6 +95,7 @@ internal static class ObstacleCleaner
         }
 
         int changedNodes = 0;
+        var disconnectedNodes = new Dictionary<string, List<Polygon>>();
         foreach (var entry in nodes)
         {
             if (entry.Original is null || obstacleArea.IsEmpty ||
@@ -113,6 +114,8 @@ internal static class ObstacleCleaner
                     .ToList();
 
                 entry.Json["WalkableParts"] = SerializeParts(parts);
+                if (parts.Count != 1)
+                    disconnectedNodes[entry.Id] = parts;
 
                 // Eski tek-poligon tüketicileri için yalnızca tek ve deliksiz
                 // sonuçta Vertices tutulur. Çoklu parça/delik varsa yanlış bir
@@ -132,7 +135,120 @@ internal static class ObstacleCleaner
         }
 
         int removedEdges = RemoveBlockedWalkEdges(root["Edges"], obstacleArea);
-        return new CleanResult(changedNodes + removedEdges, skipped);
+        int splitNodes = RewriteDisconnectedNodes(root["Nodes"], root["Edges"], disconnectedNodes);
+        return new CleanResult(changedNodes + removedEdges + splitNodes, skipped);
+    }
+
+    // Tek Node içinde birbirinden kopuk yürünebilir adalar oluştuysa Node'u
+    // parçalara ayırır ve mevcut Edge From/To referanslarını ilgili parçaya taşır.
+    private static int RewriteDisconnectedNodes(
+        JsonNode? nodesNode,
+        JsonNode? edgesNode,
+        IReadOnlyDictionary<string, List<Polygon>> disconnected)
+    {
+        if (nodesNode is not JsonObject nodes || disconnected.Count == 0)
+            return 0;
+
+        var remap = new Dictionary<string, List<(string Id, Polygon Polygon)>>(StringComparer.Ordinal);
+        var reserved = new HashSet<string>(nodes.Select(p => p.Key), StringComparer.Ordinal);
+        int created = 0;
+
+        foreach (var item in disconnected)
+        {
+            if (!nodes.TryGetPropertyValue(item.Key, out var originalNode) ||
+                originalNode is not JsonObject original)
+                continue;
+
+            nodes.Remove(item.Key);
+            var replacements = new List<(string Id, Polygon Polygon)>();
+
+            for (int i = 0; i < item.Value.Count; i++)
+            {
+                var polygon = item.Value[i];
+                string newId = $"{item.Key}_part{i + 1}";
+                int suffix = i + 1;
+                while (!reserved.Add(newId))
+                    newId = $"{item.Key}_part{++suffix}";
+
+                var clone = (JsonObject)original.DeepClone();
+                clone["Vertices"] = polygon.NumInteriorRings == 0
+                    ? SerializeRing(polygon.ExteriorRing.Coordinates)
+                    : new JsonArray();
+                clone["WalkableParts"] = SerializeParts(new[] { polygon });
+                nodes[newId] = clone;
+                replacements.Add((newId, polygon));
+                created++;
+            }
+
+            remap[item.Key] = replacements;
+        }
+
+        if (edgesNode is JsonObject edges && remap.Count > 0)
+        {
+            var removeEdges = new List<string>();
+            foreach (var pair in edges)
+            {
+                if (pair.Value is not JsonObject edge)
+                    continue;
+
+                bool needsFrom = TryReadString(edge["From"], out var fromId) && remap.ContainsKey(fromId);
+                bool needsTo = TryReadString(edge["To"], out var toId) && remap.ContainsKey(toId);
+                if (!needsFrom && !needsTo)
+                    continue;
+
+                if (edge["Line"] is not JsonArray line || line.Count < 2 ||
+                    !TryReadPoint(line[0], out var first) ||
+                    !TryReadPoint(line[^1], out var last))
+                {
+                    removeEdges.Add(pair.Key);
+                    continue;
+                }
+
+                if (needsFrom)
+                {
+                    var replacement = FindNearestPart(remap[fromId], first);
+                    if (replacement is null)
+                    {
+                        removeEdges.Add(pair.Key);
+                        continue;
+                    }
+                    edge["From"] = replacement.Value.Id;
+                }
+
+                if (needsTo)
+                {
+                    var replacement = FindNearestPart(remap[toId], last);
+                    if (replacement is null)
+                    {
+                        removeEdges.Add(pair.Key);
+                        continue;
+                    }
+                    edge["To"] = replacement.Value.Id;
+                }
+            }
+
+            foreach (var key in removeEdges)
+                edges.Remove(key);
+        }
+
+        return created;
+    }
+
+    private static (string Id, Polygon Polygon)? FindNearestPart(
+        IReadOnlyList<(string Id, Polygon Polygon)> parts,
+        Coordinate point)
+    {
+        if (parts.Count == 0)
+            return null;
+
+        var geometryPoint = GeometryFactory.CreatePoint(point);
+        return parts.OrderBy(part => part.Polygon.Distance(geometryPoint)).First();
+    }
+
+    private static bool TryReadString(JsonNode? node, out string value)
+    {
+        value = "";
+        return node is JsonValue json && json.TryGetValue<string>(out value);
     }
 
     private static int RemoveBlockedWalkEdges(JsonNode? node, Geometry obstacleArea)
