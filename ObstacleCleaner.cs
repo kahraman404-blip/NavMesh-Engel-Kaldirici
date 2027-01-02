@@ -1,5 +1,4 @@
 using NetTopologySuite.Geometries;
-using NetTopologySuite.Algorithm.Hull;
 using NetTopologySuite.Operation.Union;
 using NetTopologySuite.Operation.Polygonize;
 using NetTopologySuite.Simplify;
@@ -63,11 +62,10 @@ internal static class ObstacleCleaner
         // Engel sınırlarını bölge genelinde birleştir. Kapalı konturlar tek bir
         // gerçek footprint üretir; C/L biçimindeki girintiler poligonun dışında
         // kaldığı için yürünebilir boşluklar korunur.
-        Geometry obstacleArea = BuildGlobalObstacleArea(blockerSegments, out int rejectedContours);
+        Geometry obstacleArea = BuildGlobalObstacleArea(blockerSegments);
 
         int changedNodes = 0;
         var disconnectedNodes = new Dictionary<string, List<Polygon>>();
-        var blockedAreas = new List<Geometry>();
 
         foreach (var entry in nodes)
         {
@@ -94,7 +92,6 @@ internal static class ObstacleCleaner
                 if (parts.Count != 1)
                     disconnectedNodes[entry.Id] = parts;
 
-                blockedAreas.Add(blocked);
                 changedNodes++;
             }
             catch
@@ -426,72 +423,9 @@ internal static class ObstacleCleaner
         return new NodeEntry(id, node, polygon);
     }
 
-    private static Geometry BuildObstacleArea(
-        Polygon walkableCell,
-        IReadOnlyList<BlockerSegment> allBlockerSegments)
-    {
-        // Bölgenin tamamından gelen çizgileri mevcut hücreyle kesiştikleri
-        // bölümde kullan. Böylece hücre sınırında bölünmüş engeller kopmaz.
-        var linework = new List<Geometry> { walkableCell.Boundary };
-        var localWalkablePoints = new List<NetTopologySuite.Geometries.Point>();
-        foreach (var segment in allBlockerSegments)
-        {
-            if (!segment.Line.EnvelopeInternal.Intersects(walkableCell.EnvelopeInternal))
-                continue;
-
-            Geometry clipped;
-            try { clipped = segment.Line.Intersection(walkableCell); }
-            catch { continue; }
-
-            AddLinework(clipped, linework);
-            var point = GeometryFactory.CreatePoint(segment.WalkablePoint);
-            if (walkableCell.Covers(point))
-                localWalkablePoints.Add(point);
-        }
-
-        if (linework.Count == 1)
-            return GeometryFactory.CreatePolygon();
-
-        Geometry noded;
-        try
-        {
-            noded = UnaryUnionOp.Union(linework);
-        }
-        catch
-        {
-            return GeometryFactory.CreatePolygon();
-        }
-
-        var polygonizer = new Polygonizer();
-        polygonizer.Add(noded);
-        var faces = polygonizer.GetPolygons().OfType<Polygon>()
-            .Where(face => face.Area > 1e-7 && walkableCell.Covers(face.InteriorPoint))
-            .ToList();
-
-        if (faces.Count <= 1)
-            return GeometryFactory.CreatePolygon();
-
-        // Sadece bu hücre içindeki WalkablePoint örnekleri güvenli yüzü belirler.
-        // Açık/eksik çizgiler yüz oluşturamıyorsa tahmini hull veya buffer
-        // üretilmez; o hücreye dokunulmaz.
-        var walkableFaces = faces
-            .Where(face => localWalkablePoints.Any(point => face.Covers(point)))
-            .Cast<Geometry>()
-            .ToList();
-
-        if (walkableFaces.Count == 0 || walkableFaces.Count == faces.Count)
-            return GeometryFactory.CreatePolygon();
-
-        Geometry preservedArea = UnaryUnionOp.Union(walkableFaces);
-        Geometry blockedArea = walkableCell.Difference(preservedArea);
-        return blockedArea.IsEmpty ? GeometryFactory.CreatePolygon() : blockedArea;
-    }
-
     private static Geometry BuildGlobalObstacleArea(
-        IReadOnlyList<BlockerSegment> segments,
-        out int rejectedContours)
+        IReadOnlyList<BlockerSegment> segments)
     {
-        rejectedContours = 0;
         if (segments.Count == 0)
             return GeometryFactory.CreatePolygon();
 
@@ -520,28 +454,23 @@ internal static class ObstacleCleaner
         if (contours.Count == 0)
             return GeometryFactory.CreatePolygon();
 
-        // WalkablePoint burada yüzleri bölerek NavMesh üretmek için kullanılmaz.
-        // Yalnızca kapalı konturun hangi tarafının gerçek engel footprint'i
-        // olduğunu doğrular: yürünebilir örnek içeren kapalı alan engel değildir.
-        var walkablePoints = segments
-            .Select(segment => GeometryFactory.CreatePoint(segment.WalkablePoint))
-            .ToList();
-
         var obstacleContours = new List<Geometry>();
         foreach (var contour in contours)
         {
-            bool containsWalkableSample = walkablePoints.Any(point =>
-                contour.Covers(point) || contour.Distance(point) <= 1e-6);
+            // Sadece bu konturun kenarını oluşturan segmentlerin örneklerini
+            // değerlendir. Haritanın başka yerindeki örnekler etkilemez.
+            bool containsWalkableSample = segments.Any(segment =>
+                contour.Boundary.Distance(segment.Line) <= 0.02 &&
+                contour.Covers(GeometryFactory.CreatePoint(segment.WalkablePoint)));
 
             if (containsWalkableSample)
                 continue;
 
-            // Kapalı halka içinde yürünebilir örnek yok: iç alanın tamamı
-            // engeldir. C/L girintileri halka poligonunun dışında kalır.
+            // Kapalı kontur içinde yürünebilir örnek yok: iç alanın tamamı
+            // engeldir. C/L girintileri kontur poligonunun dışında kalır.
             obstacleContours.Add(SimplifyGeometry(contour));
         }
 
-        rejectedContours = contours.Count - obstacleContours.Count;
         if (obstacleContours.Count == 0)
             return GeometryFactory.CreatePolygon();
 
