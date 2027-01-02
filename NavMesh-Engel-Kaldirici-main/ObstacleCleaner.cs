@@ -682,70 +682,41 @@ internal static class ObstacleCleaner
     // Her yüz, yalnızca komşu olduğu blocker segmentlerinin WalkablePoint yönüyle
     // karşılaştırılır. Başka bir segmentin WalkablePoint'inin bu yüzde bulunmaması
     // yüzün engel sayılması için yeterli değildir.
+    // Yalnızca blocker çizgilerinin kendi oluşturduğu kapalı konturların
+    // içini engel kabul et. Terrain hücresinin sınırını linework'e eklemiyoruz:
+    // aksi halde açık bir engel çizgisi hücreyi ikiye bölüp büyük bir yüzün
+    // tamamının silinmesine neden olabilir. Açık çizgilerin etkisi BuildBlockerBand
+    // tarafından yalnızca çizginin çevresindeki dar alanla sınırlandırılır.
     private static Geometry BuildCellObstacleArea(
         Polygon cell,
         IReadOnlyList<BlockerSegment> segments,
         IReadOnlyList<LineString> gapConnections)
     {
-        var ring = cell.ExteriorRing.Coordinates;
-        var linework = new List<Geometry>(ring.Length + segments.Count);
-        for (int i = 0; i < ring.Length - 1; i++)
-            linework.Add(GeometryFactory.CreateLineString(new[] { ring[i], ring[i + 1] }));
-        foreach (var segment in segments)
-            linework.Add(segment.Line);
-        foreach (var connection in gapConnections)
-            linework.Add(connection);
+        var blockerLines = segments
+            .Select(segment => (Geometry)segment.Line)
+            .Concat(gapConnections)
+            .ToList();
 
-        Geometry noded = UnaryUnionOp.Union(linework);
+        if (blockerLines.Count == 0)
+            return GeometryFactory.CreatePolygon();
+
+        Geometry noded = UnaryUnionOp.Union(blockerLines);
         var polygonizer = new Polygonizer();
         polygonizer.Add(noded);
 
-        var obstacleFaces = new List<Geometry>();
-        foreach (var face in polygonizer.GetPolygons().OfType<Polygon>())
-        {
-            if (face.Area <= 1e-7 || !face.IsValid)
-                continue;
+        var closedAreas = polygonizer.GetPolygons()
+            .OfType<Polygon>()
+            .Where(polygon => polygon.Area > 1e-7 && polygon.IsValid)
+            .Cast<Geometry>()
+            .ToList();
 
-            // Yüzün iç noktasını her komşu blocker çizgisine göre ayrı değerlendir.
-            // Yalnızca o çizginin WalkableSeed noktasının karşı tarafındaki yüz,
-            // o blocker tarafından engel tarafı olarak işaretlenir.
-            var sample = face.InteriorPoint.Coordinate;
-            bool isObstacle = false;
-
-            foreach (var segment in segments)
-            {
-                if (!face.Boundary.Intersects(segment.Line))
-                    continue;
-
-                var coordinates = segment.Line.Coordinates;
-                var a = coordinates[0];
-                var b = coordinates[^1];
-
-                double walkableSide = Cross(a, b, segment.WalkableSeed);
-                double faceSide = Cross(a, b, sample);
-
-                if (Math.Abs(walkableSide) <= 1e-10 || Math.Abs(faceSide) <= 1e-10)
-                    continue;
-
-                if (walkableSide * faceSide < 0)
-                {
-                    isObstacle = true;
-                    break;
-                }
-            }
-
-            if (isObstacle)
-                obstacleFaces.Add(face);
-        }
-
-        if (obstacleFaces.Count == 0)
+        if (closedAreas.Count == 0)
             return GeometryFactory.CreatePolygon();
 
-        return UnaryUnionOp.Union(obstacleFaces);
+        // Kapalı blocker konturlarının yalnızca bu terrain hücresiyle çakışan
+        // iç alanı çıkarılır; hücrenin geri kalan kısmı korunur.
+        return cell.Intersection(UnaryUnionOp.Union(closedAreas));
     }
-
-    private static double Cross(Coordinate a, Coordinate b, Coordinate point) =>
-        (b.X - a.X) * (point.Y - a.Y) - (b.Y - a.Y) * (point.X - a.X);
 
     private static bool TryReadPoint(JsonNode? node, out Coordinate point)
     {
