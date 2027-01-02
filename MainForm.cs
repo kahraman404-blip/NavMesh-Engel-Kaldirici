@@ -27,7 +27,7 @@ public sealed class MainForm : Form
 
         var toolbar = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 46, Padding = new Padding(8), WrapContents = false };
         toolbar.Controls.Add(openButton);
-        toolbar.Controls.Add(new Label { Text = "Kapalı engel alanları sadeleştirilerek kesilir", AutoSize = true, Padding = new Padding(10, 8, 0, 0) });
+        toolbar.Controls.Add(new Label { Text = "Engel çizgileri kapsanarak kesilir", AutoSize = true, Padding = new Padding(10, 8, 0, 0) });
         toolbar.Controls.Add(cleanButton);
         toolbar.Controls.Add(cleanCurrentButton);
         toolbar.Controls.Add(new Label { Text = "Bölge:", AutoSize = true, Padding = new Padding(10, 8, 0, 0) });
