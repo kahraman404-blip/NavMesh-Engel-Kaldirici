@@ -25,8 +25,7 @@ internal static class ObstacleCleaner
     public static CleanResult ProcessRegion(JsonNode root)
     {
         var nodes = EnumerateNodes(root["Nodes"]).ToList();
-        var lines = new List<Geometry>();
-        var blockerSegments = new List<BlockerSegment>();
+        var blockersByNode = new Dictionary<string, List<BlockerSegment>>(StringComparer.Ordinal);
         int skipped = 0;
 
         foreach (var entry in nodes)
@@ -38,7 +37,8 @@ internal static class ObstacleCleaner
             {
                 if (!TryReadPoint(item["Start"], out var a) ||
                     !TryReadPoint(item["End"], out var b) ||
-                    a.Distance(b) < 1e-7)
+                    a.Distance(b) < 1e-7 ||
+                    !TryReadPoint(item["WalkablePoint"], out var walkablePoint))
                 {
                     skipped++;
                     continue;
@@ -53,49 +53,33 @@ internal static class ObstacleCleaner
                     continue;
                 }
 
-                if (!TryReadPoint(item["WalkablePoint"], out var walkablePoint))
-                {
-                    skipped++;
-                    continue;
-                }
-
-                var blockerLine = GeometryFactory.CreateLineString(new[] { a, b });
-                lines.Add(blockerLine);
-                blockerSegments.Add(new BlockerSegment(blockerLine, walkablePoint));
+                var line = GeometryFactory.CreateLineString(new[] { a, b });
+                if (!blockersByNode.TryGetValue(entry.Id, out var segments))
+                    blockersByNode[entry.Id] = segments = new List<BlockerSegment>();
+                segments.Add(new BlockerSegment(line, walkablePoint));
             }
         }
 
-        if (lines.Count == 0)
-        {
-            RemoveBlockerData(nodes);
-            return new CleanResult(0, skipped);
-        }
-
-        Geometry linework;
-        try
-        {
-            linework = UnaryUnionOp.Union(lines);
-        }
-        catch
-        {
-            linework = GeometryFactory.CreateMultiLineString(lines.Cast<LineString>().ToArray());
-        }
-
-        // Kapalı sınırlar doğrudan alan olur. Açık sınırlar ise bağlı çizgi
-        // grubunun içbükey kapsama poligonuyla tamamlanır; kare/tampon kullanılmaz.
-        Geometry obstacleArea = BuildObstacleArea(linework, blockerSegments);
-
+        var blockedAreas = new List<Geometry>();
         int changedNodes = 0;
         var disconnectedNodes = new Dictionary<string, List<Polygon>>();
+
         foreach (var entry in nodes)
         {
-            if (entry.Original is null || obstacleArea.IsEmpty ||
-                !entry.Original.EnvelopeInternal.Intersects(obstacleArea.EnvelopeInternal))
+            if (entry.Original is null ||
+                !blockersByNode.TryGetValue(entry.Id, out var segments) ||
+                segments.Count == 0)
                 continue;
 
             try
             {
-                var clipped = SimplifyGeometry(entry.Original.Difference(obstacleArea));
+                // Her terrain hücresini kendi blocker çizgileriyle böleriz.
+                // WalkablePoint içeren yüzler korunur; diğer yüzler engeldir.
+                var blocked = BuildObstacleArea(entry.Original, segments);
+                if (blocked.IsEmpty || blocked.Area <= 1e-7)
+                    continue;
+
+                var clipped = SimplifyGeometry(entry.Original.Difference(blocked));
                 if (clipped.Area >= entry.Original.Area - 1e-7)
                     continue;
 
@@ -110,6 +94,7 @@ internal static class ObstacleCleaner
                 if (parts.Count != 1)
                     disconnectedNodes[entry.Id] = parts;
 
+                blockedAreas.Add(blocked);
                 changedNodes++;
             }
             catch
@@ -118,12 +103,15 @@ internal static class ObstacleCleaner
             }
         }
 
+        Geometry obstacleArea = blockedAreas.Count == 0
+            ? GeometryFactory.CreatePolygon()
+            : UnaryUnionOp.Union(blockedAreas);
+
         int removedEdges = RemoveBlockedWalkEdges(root["Edges"], obstacleArea);
         int splitNodes = RewriteDisconnectedNodes(root["Nodes"], root["Edges"], disconnectedNodes);
 
         // Node bölme sırasında oluşturulan kopyalar da kaynak Blockers alanını
-        // DeepClone ile taşıyabilir. Bu nedenle son temizlik, yeni Nodes ağacında
-        // (orijinal ve oluşturulan tüm Node kayıtlarında) tekrar uygulanır.
+        // DeepClone ile taşıyabilir. Son temizlik tüm Node kayıtlarına uygulanır.
         RemoveBlockerData(root["Nodes"]);
         RemoveBlockerData(nodes);
 
@@ -435,134 +423,51 @@ internal static class ObstacleCleaner
     }
 
     private static Geometry BuildObstacleArea(
-        Geometry linework,
+        Polygon walkableCell,
         IReadOnlyList<BlockerSegment> blockerSegments)
     {
-        var components = GroupBlockerSegments(blockerSegments);
-        var obstaclePolygons = new List<Geometry>();
+        // Hücre sınırı da çizgi ağına eklenir. Böylece hücre kenarına ulaşan
+        // blocker parçaları hücreyi gerçek yüzlere ayırabilir.
+        var linework = new List<Geometry> { walkableCell.Boundary };
+        linework.AddRange(blockerSegments.Select(x => (Geometry)x.Line));
 
-        foreach (var component in components)
+        Geometry noded;
+        try
         {
-            var componentLines = component.Select(x => (Geometry)x.Line).ToList();
-            Geometry componentLinework;
-            try
-            {
-                componentLinework = UnaryUnionOp.Union(componentLines);
-            }
-            catch
-            {
-                componentLinework = GeometryFactory.CreateMultiLineString(
-                    component.Select(x => x.Line).ToArray());
-            }
-
-            var polygonizer = new Polygonizer();
-            polygonizer.Add(componentLinework);
-            var enclosed = polygonizer.GetPolygons().OfType<Polygon>().ToList();
-
-            if (enclosed.Count > 0)
-            {
-                foreach (var polygon in enclosed)
-                {
-                    // WalkablePoint bir yüzün içindeyse o yüzü engel diye silme.
-                    if (component.Any(x => polygon.Covers(GeometryFactory.CreatePoint(x.WalkablePoint))))
-                        continue;
-
-                    var simplified = SimplifyGeometry(polygon);
-                    if (!simplified.IsEmpty && simplified.Area > 1e-7)
-                        obstaclePolygons.Add(simplified);
-                }
-                continue;
-            }
-
-            // Açık çizgiler Polygonizer tarafından alan üretmez. Bu durumda
-            // yalnızca aynı engele bağlı noktaların içbükey kapsama alanını üret.
-            var coordinates = new Dictionary<(long X, long Y), Coordinate>();
-            foreach (var segment in component)
-            {
-                foreach (var point in segment.Line.Coordinates)
-                {
-                    var key = ((long)Math.Round(point.X * 100), (long)Math.Round(point.Y * 100));
-                    coordinates.TryAdd(key, point);
-                }
-            }
-
-            if (coordinates.Count < 3)
-                continue;
-
-            var points = GeometryFactory.CreateMultiPointFromCoords(coordinates.Values.ToArray());
-            Geometry hull = ConcaveHull.ConcaveHullByLengthRatio(points, 0.15, true);
-            if (hull is not Polygon && hull is not MultiPolygon)
-                continue;
-
-            // Kapsama alanı güvenli taraftaki örnek noktayı içine alıyorsa
-            // daha sıkı bir hull dene; hâlâ alıyorsa o grubu kesme.
-            bool coversWalkable = component.Any(x =>
-                hull.Covers(GeometryFactory.CreatePoint(x.WalkablePoint)));
-
-            if (coversWalkable)
-                hull = ConcaveHull.ConcaveHullByLengthRatio(points, 0.05, true);
-
-            if (hull is not Polygon && hull is not MultiPolygon)
-                continue;
-
-            if (component.Any(x => hull.Covers(GeometryFactory.CreatePoint(x.WalkablePoint))))
-                continue;
-
-            hull = SimplifyGeometry(hull);
-            if (!hull.IsEmpty && hull.Area > 1e-7)
-                obstaclePolygons.Add(hull);
+            noded = UnaryUnionOp.Union(linework);
+        }
+        catch
+        {
+            return GeometryFactory.CreatePolygon();
         }
 
-        return obstaclePolygons.Count == 0
-            ? GeometryFactory.CreatePolygon()
-            : UnaryUnionOp.Union(obstaclePolygons);
-    }
+        var polygonizer = new Polygonizer();
+        polygonizer.Add(noded);
+        var faces = polygonizer.GetPolygons().OfType<Polygon>()
+            .Where(face => face.Area > 1e-7 && walkableCell.Covers(face.InteriorPoint))
+            .ToList();
 
-    private static List<List<BlockerSegment>> GroupBlockerSegments(
-        IReadOnlyList<BlockerSegment> segments)
-    {
-        var parent = Enumerable.Range(0, segments.Count).ToArray();
+        if (faces.Count <= 1)
+            return GeometryFactory.CreatePolygon();
 
-        int Find(int value)
-        {
-            while (parent[value] != value)
-            {
-                parent[value] = parent[parent[value]];
-                value = parent[value];
-            }
-            return value;
-        }
+        var walkablePoints = blockerSegments
+            .Select(x => GeometryFactory.CreatePoint(x.WalkablePoint))
+            .ToList();
 
-        void Join(int a, int b)
-        {
-            int rootA = Find(a), rootB = Find(b);
-            if (rootA != rootB)
-                parent[rootB] = rootA;
-        }
+        // Sadece blocker'ın WalkablePoint verisiyle doğrulanan yüzler korunur.
+        // Açık/eksik çizgiler yüz oluşturamıyorsa tahmini hull veya buffer
+        // üretilmez; o hücreye dokunulmaz.
+        var walkableFaces = faces
+            .Where(face => walkablePoints.Any(point => face.Covers(point)))
+            .Cast<Geometry>()
+            .ToList();
 
-        var owners = new Dictionary<(long X, long Y), int>();
-        for (int i = 0; i < segments.Count; i++)
-        {
-            foreach (var point in segments[i].Line.Coordinates)
-            {
-                var key = ((long)Math.Round(point.X * 100), (long)Math.Round(point.Y * 100));
-                if (owners.TryGetValue(key, out int owner))
-                    Join(i, owner);
-                else
-                    owners[key] = i;
-            }
-        }
+        if (walkableFaces.Count == 0 || walkableFaces.Count == faces.Count)
+            return GeometryFactory.CreatePolygon();
 
-        var groups = new Dictionary<int, List<BlockerSegment>>();
-        for (int i = 0; i < segments.Count; i++)
-        {
-            int root = Find(i);
-            if (!groups.TryGetValue(root, out var group))
-                groups[root] = group = new List<BlockerSegment>();
-            group.Add(segments[i]);
-        }
-
-        return groups.Values.ToList();
+        Geometry preservedArea = UnaryUnionOp.Union(walkableFaces);
+        Geometry blockedArea = walkableCell.Difference(preservedArea);
+        return blockedArea.IsEmpty ? GeometryFactory.CreatePolygon() : blockedArea;
     }
 
     private static Geometry SimplifyGeometry(Geometry geometry)
