@@ -20,13 +20,15 @@ internal static class ObstacleCleaner
     // belirler; böylece hücre sınırında kalan şeritler yanlışlıkla engel olmaz.
     private sealed record BlockerSegment(LineString Line, Coordinate WalkablePoint, Coordinate WalkableSeed);
     private const double SeedOffset = 0.02;
+    private const double BlockerBandWidth = 0.5;
+    private const double MaximumGap = 1.0;
 
     private static readonly GeometryFactory GeometryFactory = new();
 
     // Her terrain hücresi kendi sınırı ve kendi blocker segmentleriyle ayrı
     // işlenir. Hücre sınırı da çizgi olarak eklenir; böylece engel sınırı hücre
     // kenarına değdiğinde bile kapalı bir yüz oluşur.
-    public static CleanResult ProcessRegion(JsonNode root, double characterRadius = 0.5)
+    public static CleanResult ProcessRegion(JsonNode root)
     {
         var nodes = EnumerateNodes(root["Nodes"]).ToList();
         int skipped = 0;
@@ -42,10 +44,10 @@ internal static class ObstacleCleaner
 
             try
             {
-                // Karakter çapından daha küçük uç açıklıkları kapatılır.
-                var gapConnections = BuildGapConnections(segments, Math.Max(0.0, characterRadius) * 2.0);
+                // Sabit geometrik toleranslarla küçük uç açıklıkları kapatılır.
+                var gapConnections = BuildGapConnections(segments, MaximumGap);
                 var interior = BuildCellObstacleArea(entry.Original, segments, gapConnections);
-                var band = BuildBlockerBand(segments, gapConnections, Math.Max(0.0, characterRadius));
+                var band = BuildBlockerBand(segments, gapConnections);
                 var blocked = UnaryUnionOp.Union(new Geometry[] { interior, band });
                 if (blocked.IsEmpty || blocked.Area <= 1e-7)
                     continue;
@@ -596,15 +598,14 @@ internal static class ObstacleCleaner
     // Her blocker çizgisinin çevresine BlockerBand kadar uzanan düz uçlu bant.
     private static Geometry BuildBlockerBand(
         IReadOnlyList<BlockerSegment> segments,
-        IReadOnlyList<LineString> gapConnections,
-        double characterRadius)
+        IReadOnlyList<LineString> gapConnections)
     {
         if (segments.Count == 0)
             return GeometryFactory.CreatePolygon();
 
         var bands = segments
-            .Select(segment => (Geometry)segment.Line.Buffer(characterRadius, 8, EndCapStyle.Flat))
-            .Concat(gapConnections.Select(line => (Geometry)line.Buffer(characterRadius, 8, EndCapStyle.Flat)))
+            .Select(segment => (Geometry)segment.Line.Buffer(BlockerBandWidth, 8, EndCapStyle.Flat))
+            .Concat(gapConnections.Select(line => (Geometry)line.Buffer(BlockerBandWidth, 8, EndCapStyle.Flat)))
             .ToList();
 
         return UnaryUnionOp.Union(bands);
