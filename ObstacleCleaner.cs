@@ -484,35 +484,6 @@ internal static class ObstacleCleaner
         }
     }
 
-    private static void AddLinework(Geometry geometry, List<Geometry> linework)
-    {
-        // Intersection sonucu iç içe GeometryCollection dönebilir. Derin
-        // koleksiyonlarda çağrı yığınını tüketmemek için iteratif dolaş.
-        var pending = new Stack<Geometry>();
-        pending.Push(geometry);
-
-        while (pending.Count > 0)
-        {
-            var current = pending.Pop();
-            if (current.IsEmpty)
-                continue;
-
-            if (current is LineString line)
-            {
-                if (line.NumPoints >= 2 && line.Length > 1e-8)
-                    linework.Add(line);
-                continue;
-            }
-
-            for (int i = current.NumGeometries - 1; i >= 0; i--)
-            {
-                var child = current.GetGeometryN(i);
-                if (!ReferenceEquals(child, current))
-                    pending.Push(child);
-            }
-        }
-    }
-
     private static Geometry SimplifyGeometry(Geometry geometry)
     {
         if (geometry.IsEmpty || geometry.NumPoints <= 4)
