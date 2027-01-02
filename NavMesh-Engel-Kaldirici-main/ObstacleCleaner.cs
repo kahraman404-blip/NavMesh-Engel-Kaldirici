@@ -678,11 +678,10 @@ internal static class ObstacleCleaner
         return new Coordinate(mx + nx * SeedOffset, my + ny * SeedOffset);
     }
 
-    // Hücre sınırı + blocker çizgileri noding ile yüzlere ayrılır. Her yüz için:
-    // - içinde bir WalkablePoint örneği varsa yürünebilir taraftır, korunur;
-    // - bir blocker çizgisine sınır olarak değiyor ama hiçbir örnek noktası
-    //   yoksa engel tarafıdır ve NavMesh'ten çıkarılır.
-    // Blocker'a hiç değmeyen yüzler (yalnızca hücre kenarıyla sınırlı) korunur.
+    // Hücre sınırı + blocker çizgileri noding ile küçük yüzlere ayrılır.
+    // Her yüz, yalnızca komşu olduğu blocker segmentlerinin WalkablePoint yönüyle
+    // karşılaştırılır. Başka bir segmentin WalkablePoint'inin bu yüzde bulunmaması
+    // yüzün engel sayılması için yeterli değildir.
     private static Geometry BuildCellObstacleArea(
         Polygon cell,
         IReadOnlyList<BlockerSegment> segments,
@@ -701,27 +700,41 @@ internal static class ObstacleCleaner
         var polygonizer = new Polygonizer();
         polygonizer.Add(noded);
 
-        var walkableMarks = segments
-            .SelectMany(segment => new[]
-            {
-                (Geometry)GeometryFactory.CreatePoint(segment.WalkablePoint),
-                GeometryFactory.CreatePoint(segment.WalkableSeed)
-            })
-            .ToList();
-
         var obstacleFaces = new List<Geometry>();
         foreach (var face in polygonizer.GetPolygons().OfType<Polygon>())
         {
             if (face.Area <= 1e-7 || !face.IsValid)
                 continue;
 
-            // Yürünebilir tarafta kalan herhangi bir işaret yüzün içindeyse yüz korunur.
-            bool isWalkable = walkableMarks.Any(mark => face.Contains(mark));
-            if (isWalkable)
-                continue;
+            // Yüzün iç noktasını her komşu blocker çizgisine göre ayrı değerlendir.
+            // Yalnızca o çizginin WalkableSeed noktasının karşı tarafındaki yüz,
+            // o blocker tarafından engel tarafı olarak işaretlenir.
+            var sample = face.InteriorPoint.Coordinate;
+            bool isObstacle = false;
 
-            bool bordersBlocker = segments.Any(segment => face.Boundary.Intersects(segment.Line));
-            if (bordersBlocker)
+            foreach (var segment in segments)
+            {
+                if (!face.Boundary.Intersects(segment.Line))
+                    continue;
+
+                var coordinates = segment.Line.Coordinates;
+                var a = coordinates[0];
+                var b = coordinates[^1];
+
+                double walkableSide = Cross(a, b, segment.WalkableSeed);
+                double faceSide = Cross(a, b, sample);
+
+                if (Math.Abs(walkableSide) <= 1e-10 || Math.Abs(faceSide) <= 1e-10)
+                    continue;
+
+                if (walkableSide * faceSide < 0)
+                {
+                    isObstacle = true;
+                    break;
+                }
+            }
+
+            if (isObstacle)
                 obstacleFaces.Add(face);
         }
 
@@ -730,6 +743,9 @@ internal static class ObstacleCleaner
 
         return UnaryUnionOp.Union(obstacleFaces);
     }
+
+    private static double Cross(Coordinate a, Coordinate b, Coordinate point) =>
+        (b.X - a.X) * (point.Y - a.Y) - (b.Y - a.Y) * (point.X - a.X);
 
     private static bool TryReadPoint(JsonNode? node, out Coordinate point)
     {
