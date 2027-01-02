@@ -1,37 +1,25 @@
-# NavMesh Engel Kaldırıcı
+# NavMesh Dünya Görüntüleyici
 
-Silkroad `navmesh-retici` tarafından üretilen `Navigation/Index.json` ve `Navigation/Regions/*.json` verilerini incelemek ve blocker geometrilerini yürünebilir NavMesh alanlarından çıkarmak için C# Windows Forms uygulaması.
+Silkroad Navigation verilerini ve oyun dünyası konum verilerini görüntülemek için C# Windows Forms uygulaması.
 
 ## Gereksinimler
 - Windows 10/11
 - .NET 8 SDK
 
-## Çalıştırma
+## Kullanım
+1. Visual Studio ile `NavMeshEngelKaldirici.sln` dosyasını açın.
+2. Uygulamayı çalıştırın.
+3. `Navigation` klasörünü seçin. Klasörde `Index.json` ve `Regions/*.json` bulunmalıdır.
+4. Bölge listesinden haritayı açın.
 
-Visual Studio ile `NavMeshEngelKaldirici.sln` dosyasını açın veya proje klasöründe:
+Uygulama kaynak Navigation dosyalarını değiştirmez.
 
-```powershell
-dotnet run --project NavMeshEngelKaldirici.csproj
-```
+## Dünya verileri
+`Data/World` altındaki JSON veri kümeleri uygulama başlangıcında kullanılmak üzere dağıtım klasörüne kopyalanır:
+- `Npcs/positions.json`: NPC konumları
+- `Teleports/points.json`: ışınlanma noktaları
+- `Teleports/links.json`: ışınlanma bağlantıları
+- `Teleports/buildings.json`: ışınlanma binaları
+- `Objects/positions.json`: dünya nesneleri
 
-Uygulamada `Navigation` klasörünü açın. Kaynak JSON dosyaları değiştirilmez; sonuç `Navigation-Cleaned` klasörüne yazılır.
-
-## Geometrik temizleme
-
-- Her terrain hücresi kendi dörtgen sınırı ve o hücreye ait blocker segmentleriyle ayrı ayrı bölünür.
-- Blocker çizgileri, hücre sınırıyla birlikte nodelanıp Polygonizer ile gerçek yüzlere ayrılır.
-- Her yüz, blocker kayıtlarındaki `WalkablePoint` örnekleriyle sınıflandırılır: yürünebilir taraftaki yüzler korunur, örnek noktası bulunmayan karşı yüzler engel alanı kabul edilerek NavMesh geometrisinden çıkarılır.
-- Engel çizgilerinin çevresine sabit 0,5 birimlik temizleme bandı uygulanır. Birbirine en fazla 1,0 birim uzaklıktaki uygun blocker uçları küçük açıklıkları kapatmak için eşleştirilir. Çizgiler kapalı bir yüz oluşturacak kadar tamamlanmamışsa yüz sınıflandırması güvenli tarafta kalır.
-- Yalnızca `Kind = terrain` yürünebilir hücre geometrileri kesilir. Engel alanının dışında kalan yürünebilir geometri korunur.
-- Kesim sonrası geometri yalnızca `WalkableParts` alanında saklanır. Aynı koordinatlar `Vertices` içinde ikinci kez tutulmaz; boş `Holes` alanları yazılmaz. Aynı doğru üzerindeki gereksiz ara köşeler kaldırılır.
-- Kesilen engel alanıyla kesişen `walk` portal bağlantıları kaldırılır. Teleport bağlantıları değiştirilmez.
-- JSON çıktısı boşluksuz yazılır. Kesim bir Node içinde birden fazla bağımsız yürünebilir alan oluşturursa bu alanlar ayrı Node kimliklerine dönüştürülür ve portal bağlantıları en yakın ilgili parçaya atanır.
-- Temizlenmiş Node kayıtlarından `Blockers` alanı tamamen kaldırılır.
-- Harita önizlemesinde fare tekerleğiyle yakınlaştırma/uzaklaştırma yapılabilir.
-- Hem tüm bölgeleri hem yalnızca seçili bölgeyi temizleme seçenekleri vardır.
-- Her çalıştırmada orijinal `Navigation` kaynakları okunur; `Navigation-Cleaned` tekrar girdi olarak kullanılmaz.
-
-
-## Önemli çıktı bilgisi
-
-Çoklu poligon veya delik oluşan Node'larda `WalkableParts` yeni geometri alanıdır. Temizlenmiş JSON'u kullanan sonraki uygulama/rota okuyucusu bu alanı okumalıdır; yalnızca eski `Vertices` alanını kullanan bir okuyucu bu karmaşık geometrileri temsil edemez. Uygulamanın önizlemesi `WalkableParts` alanını destekler.
+Harita görünümü bölge bazlıdır. NavMesh ve NPC katmanları ayrı ayrı açılıp kapatılabilir.
