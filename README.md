@@ -22,9 +22,9 @@ Uygulamada `Navigation` klasörünü açın. Kaynak JSON dosyaları değiştiril
 - Açık engel çizgileri, ayarlanan mesafe kadar 360 derece yuvarlak uçlu tamponla genişletilir. Varsayılan değer 2 oyun birimidir.
 - Birbirine bağlanıp kapalı halka oluşturan blocker çizgilerinin iç alanı da engel kabul edilir ve tamponla birlikte yürünebilir alandan çıkarılır.
 - Yalnızca `Kind = terrain` yürünebilir hücre geometrileri kesilir. Engel alanının dışında kalan yürünebilir geometri korunur.
-- Tek, deliksiz poligon sonucu `Vertices` alanına yazılır. Birden fazla parça veya delik oluşursa doğru geometri `WalkableParts` alanında `Outer` ve `Holes` halkalarıyla saklanır; bu durumda eski tek-poligon `Vertices` alanı boş bırakılır.
+- Tek, deliksiz poligon sonucu `Vertices` alanına yazılır. Birden fazla kopuk yürünebilir ada oluşursa Node ayrı Node kayıtlarına bölünür; `Edges.From` ve `Edges.To` ilgili yeni Node kimliklerine taşınır. Delik içeren poligonlarda doğru geometri `WalkableParts` alanında `Outer` ve `Holes` halkalarıyla saklanır; tek-poligon `Vertices` alanı bu durumda boş bırakılır.
 - Engel tamponuyla kesişen `walk` portal bağlantıları kaldırılır. Teleport bağlantıları değiştirilmez.
-- Geometri işlemi NetTopologySuite kullanır. Hücre sınırlarında devam eden blocker uçları 0,01 birim hassasiyette birleştirilir.
+- Geometri işlemi NetTopologySuite kullanır. Hücre sınırlarında devam eden blocker uçları 0,01 birim hassasiyette birleştirilir. Kesim bir Node içinde birden fazla bağımsız yürünebilir alan oluşturursa bu alanlar ayrı Node kimliklerine dönüştürülür ve portal bağlantıları en yakın ilgili parçaya atanır.
 - Hem tüm bölgeleri hem yalnızca seçili bölgeyi temizleme seçenekleri vardır.
 - Her çalıştırmada orijinal `Navigation` kaynakları okunur; `Navigation-Cleaned` tekrar girdi olarak kullanılmaz.
 
