@@ -1,17 +1,13 @@
 using System.Globalization;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 
 namespace NavMeshEngelKaldirici;
 
 public sealed class MainForm : Form
 {
     private readonly Button openButton = new() { Text = "Navigation klasörünü aç", AutoSize = true };
-    private readonly Button cleanButton = new() { Text = "Tüm bölgeleri temizle", AutoSize = true, Enabled = false };
-    private readonly Button cleanCurrentButton = new() { Text = "Sadece geçerli bölgeyi temizle", AutoSize = true, Enabled = false };
     private readonly ComboBox regionBox = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 150 };
     private readonly CheckBox showMesh = new() { Text = "NavMesh", Checked = true, AutoSize = true };
-    private readonly CheckBox showBlockers = new() { Text = "Engel sınırları", Checked = true, AutoSize = true };
     private readonly CheckBox showNpcs = new() { Text = "NPC konumları", Checked = true, AutoSize = true };
     private readonly List<NpcPosition> npcPositions = new();
     private readonly Label status = new() { AutoSize = true, Text = "Navigation klasörü bekleniyor." };
@@ -29,13 +25,9 @@ public sealed class MainForm : Form
 
         var toolbar = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 46, Padding = new Padding(8), WrapContents = false };
         toolbar.Controls.Add(openButton);
-        toolbar.Controls.Add(new Label { Text = "WalkablePoint ile engel alanları ayrılır", AutoSize = true, Padding = new Padding(10, 8, 0, 0) });
-        toolbar.Controls.Add(cleanButton);
-        toolbar.Controls.Add(cleanCurrentButton);
         toolbar.Controls.Add(new Label { Text = "Bölge:", AutoSize = true, Padding = new Padding(10, 8, 0, 0) });
         toolbar.Controls.Add(regionBox);
         toolbar.Controls.Add(showMesh);
-        toolbar.Controls.Add(showBlockers);
         toolbar.Controls.Add(showNpcs);
         toolbar.Controls.Add(new Label { Text = "Yakınlaştırmak için fare tekerleği", AutoSize = true, Padding = new Padding(10, 8, 0, 0) });
         var footer = new Panel { Dock = DockStyle.Bottom, Height = 30, Padding = new Padding(8, 5, 8, 0) };
@@ -46,11 +38,8 @@ public sealed class MainForm : Form
         Controls.Add(toolbar);
 
         openButton.Click += (_, _) => OpenNavigation();
-        cleanButton.Click += (_, _) => CleanNavigation();
-        cleanCurrentButton.Click += (_, _) => CleanCurrentRegion();
         regionBox.SelectedIndexChanged += (_, _) => LoadSelectedRegion();
         showMesh.CheckedChanged += (_, _) => canvas.Invalidate();
-        showBlockers.CheckedChanged += (_, _) => canvas.Invalidate();
         showNpcs.CheckedChanged += (_, _) => canvas.Invalidate();
         LoadNpcPositions();
         canvas.PaintScene = DrawScene;
@@ -101,7 +90,6 @@ public sealed class MainForm : Form
         }
 
         rootPath = dialog.SelectedPath;
-        cleanButton.Enabled = true;
         regionBox.Items.Clear();
         foreach (var file in Directory.GetFiles(regions, "*.json").OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase))
             regionBox.Items.Add(Path.GetFileNameWithoutExtension(file));
@@ -109,92 +97,6 @@ public sealed class MainForm : Form
         status.Text = $"{regionBox.Items.Count} bölge bulundu. Kaynak dosyalar salt okunur açıldı.";
     }
 
-
-    private void CleanNavigation()
-    {
-        if (rootPath is null) return;
-        var parent = Directory.GetParent(Path.GetFullPath(rootPath));
-        if (parent is null)
-        {
-            MessageBox.Show(this, "Navigation klasörünün üst dizini bulunamadı.", "Hata", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            return;
-        }
-
-        var outputRoot = Path.Combine(parent.FullName, "Navigation-Cleaned");
-        var outputRegions = Path.Combine(outputRoot, "Regions");
-        Directory.CreateDirectory(outputRegions);
-
-        try
-        {
-            var total = new ObstacleCleaner.CleanResult();
-            var files = Directory.GetFiles(Path.Combine(rootPath, "Regions"), "*.json");
-            foreach (var file in files)
-            {
-                var json = JsonNode.Parse(File.ReadAllText(file))
-                    ?? throw new InvalidDataException($"JSON boş: {Path.GetFileName(file)}");
-                total += ObstacleCleaner.ProcessRegion(json);
-                var outputFile = Path.Combine(outputRegions, Path.GetFileName(file));
-                File.WriteAllText(outputFile, json.ToJsonString(new JsonSerializerOptions { WriteIndented = false }));
-            }
-
-            File.Copy(Path.Combine(rootPath, "Index.json"), Path.Combine(outputRoot, "Index.json"), true);
-            status.Text = $"Temizleme tamamlandı | {total.Processed:N0} geometri/bağlantı güncellendi | {total.Skipped:N0} güvenli biçimde uygulanamadı | Çıktı: {outputRoot}";
-            MessageBox.Show(this,
-                $"Temizleme tamamlandı.\n\nDeğiştirilen geometri/bağlantı: {total.Processed:N0}\nAtlanan engel: {total.Skipped:N0}\n\nTemizlenmiş veriler:\n{outputRoot}",
-                "İşlem tamamlandı", MessageBoxButtons.OK, MessageBoxIcon.Information);
-        }
-        catch (Exception ex)
-        {
-            MessageBox.Show(this, $"Temizleme sırasında hata oluştu:\n{ex.Message}", "Temizleme hatası", MessageBoxButtons.OK, MessageBoxIcon.Error);
-        }
-    }
-
-
-    private void CleanCurrentRegion()
-    {
-        if (rootPath is null || regionBox.SelectedItem is not string id) return;
-
-        var sourceFile = Path.Combine(rootPath, "Regions", id + ".json");
-        if (!File.Exists(sourceFile))
-        {
-            MessageBox.Show(this, $"Geçerli bölgenin kaynak dosyası bulunamadı: {sourceFile}", "Dosya bulunamadı", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            return;
-        }
-
-        var parent = Directory.GetParent(Path.GetFullPath(rootPath));
-        if (parent is null)
-        {
-            MessageBox.Show(this, "Navigation klasörünün üst dizini bulunamadı.", "Hata", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            return;
-        }
-
-        var outputRoot = Path.Combine(parent.FullName, "Navigation-Cleaned");
-        var outputRegions = Path.Combine(outputRoot, "Regions");
-
-        try
-        {
-            Directory.CreateDirectory(outputRegions);
-
-            // Her çalıştırmada daima orijinal Navigation kaynağı okunur.
-            // Önceden temizlenmiş çıktı tekrar girdi olarak kullanılmaz.
-            var json = JsonNode.Parse(File.ReadAllText(sourceFile))
-                ?? throw new InvalidDataException($"JSON boş: {Path.GetFileName(sourceFile)}");
-            var result = ObstacleCleaner.ProcessRegion(json);
-
-            var outputFile = Path.Combine(outputRegions, Path.GetFileName(sourceFile));
-            File.WriteAllText(outputFile, json.ToJsonString(new JsonSerializerOptions { WriteIndented = false }));
-            File.Copy(Path.Combine(rootPath, "Index.json"), Path.Combine(outputRoot, "Index.json"), true);
-
-            status.Text = $"Bölge {id} temizlendi | {result.Processed:N0} geometri/bağlantı güncellendi | {result.Skipped:N0} atlandı";
-            MessageBox.Show(this,
-                $"Yalnızca geçerli bölge temizlendi: {id}\n\nDeğiştirilen geometri/bağlantı: {result.Processed:N0}\nAtlanan engel: {result.Skipped:N0}\n\nÇıktı dosyası:\n{outputFile}\n\nDiğer bölgeler değiştirilmedi.",
-                "Bölge temizleme tamamlandı", MessageBoxButtons.OK, MessageBoxIcon.Information);
-        }
-        catch (Exception ex)
-        {
-            MessageBox.Show(this, $"Geçerli bölge temizlenirken hata oluştu:\n{ex.Message}", "Temizleme hatası", MessageBoxButtons.OK, MessageBoxIcon.Error);
-        }
-    }
 
     private void LoadSelectedRegion()
     {
@@ -205,15 +107,13 @@ public sealed class MainForm : Form
             using var doc = JsonDocument.Parse(File.ReadAllText(path));
             var data = RegionData.Parse(doc.RootElement);
             current = data;
-            cleanCurrentButton.Enabled = true;
-            canvas.ResetView();
+                canvas.ResetView();
             canvas.Invalidate();
-            status.Text = $"Bölge {id} | Node: {data.Nodes.Count:N0} | Engel segmenti: {data.Nodes.Sum(n => n.Blockers.Count):N0} | Edge: {data.EdgeCount:N0}";
+            status.Text = $"Bölge {id} | Node: {data.Nodes.Count:N0} | Edge: {data.EdgeCount:N0}";
         }
         catch (Exception ex)
         {
             current = null;
-            cleanCurrentButton.Enabled = false;
             canvas.Invalidate();
             MessageBox.Show(this, $"Bölge JSON dosyası okunamadı:\n{ex.Message}", "JSON hatası", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
@@ -269,13 +169,6 @@ public sealed class MainForm : Form
                     g.DrawPolygon(pen, polygon);
                 }
             }
-        }
-
-        if (showBlockers.Checked)
-        {
-            using var pen = new Pen(Color.OrangeRed, 2.2f);
-            foreach (var blocker in current.Nodes.SelectMany(n => n.Blockers))
-                g.DrawLine(pen, Map(blocker.Start), Map(blocker.End));
         }
 
         if (showNpcs.Checked && int.TryParse(regionBox.SelectedItem?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var regionId))
@@ -349,7 +242,6 @@ internal sealed class NodeData
     public List<Point2> Vertices { get; } = new();
     public List<List<Point2>> WalkableParts { get; } = new();
     public List<List<Point2>> WalkableHoles { get; } = new();
-    public List<BlockerData> Blockers { get; } = new();
 
     public static NodeData Parse(JsonElement json)
     {
@@ -370,12 +262,6 @@ internal sealed class NodeData
         }
         if (n.WalkableParts.Count == 0 && n.Vertices.Count >= 3)
             n.WalkableParts.Add(n.Vertices.ToList());
-        if (json.TryGetProperty("Blockers", out var blockers) && blockers.ValueKind == JsonValueKind.Array)
-            foreach (var b in blockers.EnumerateArray())
-            {
-                if (!b.TryGetProperty("Start", out var start) || !b.TryGetProperty("End", out var end)) continue;
-                n.Blockers.Add(new BlockerData(new Point2(Number(start, "X"), Number(start, "Y")), new Point2(Number(end, "X"), Number(end, "Y"))));
-            }
         return n;
     }
 
