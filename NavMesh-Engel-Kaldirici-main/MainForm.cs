@@ -270,4 +270,3 @@ internal sealed class NodeData
 }
 
 internal sealed record Point2(double X, double Y);
-internal sealed record BlockerData(Point2 Start, Point2 End);
