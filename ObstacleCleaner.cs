@@ -1,5 +1,7 @@
 using NetTopologySuite.Geometries;
 using NetTopologySuite.Operation.Union;
+using NetTopologySuite.Operation.Polygonize;
+using NetTopologySuite.Simplify;
 using System.Text.Json.Nodes;
 
 namespace NavMeshEngelKaldirici;
@@ -68,9 +70,9 @@ internal static class ObstacleCleaner
             linework = GeometryFactory.CreateMultiLineString(lines.Cast<LineString>().ToArray());
         }
 
-        // Her bağlantılı blocker grubu, etrafını tamamen kapsayan tek bir kareye
-        // dönüştürülür. Kareler büyütülmez; engel geometrisine tampon uygulanmaz.
-        Geometry obstacleArea = BuildSquareObstacleArea(linework);
+        // Yalnızca blocker çizgilerinin gerçekten kapattığı alanlar engel sayılır.
+        // Açık çizgilere kare veya tampon eklenmez.
+        Geometry obstacleArea = BuildObstacleArea(linework);
 
         int changedNodes = 0;
         var disconnectedNodes = new Dictionary<string, List<Polygon>>();
@@ -82,7 +84,7 @@ internal static class ObstacleCleaner
 
             try
             {
-                var clipped = entry.Original.Difference(obstacleArea);
+                var clipped = SimplifyGeometry(entry.Original.Difference(obstacleArea));
                 if (clipped.Area >= entry.Original.Area - 1e-7)
                     continue;
 
@@ -421,60 +423,40 @@ internal static class ObstacleCleaner
         return new NodeEntry(id, node, polygon);
     }
 
-    private static Geometry BuildSquareObstacleArea(Geometry linework)
+    private static Geometry BuildObstacleArea(Geometry linework)
     {
-        var lines = new List<LineString>();
-        CollectLineStrings(linework, lines);
-        if (lines.Count == 0) return GeometryFactory.CreatePolygon();
-        var parent = Enumerable.Range(0, lines.Count).ToArray();
-        int Find(int value)
-        {
-            while (parent[value] != value) { parent[value] = parent[parent[value]]; value = parent[value]; }
-            return value;
-        }
-        void Join(int a, int b) { int ra = Find(a), rb = Find(b); if (ra != rb) parent[rb] = ra; }
-        var owners = new Dictionary<(long X, long Y), int>();
-        for (int i = 0; i < lines.Count; i++)
-            foreach (var point in lines[i].Coordinates)
-            {
-                var key = ((long)Math.Round(point.X * 100), (long)Math.Round(point.Y * 100));
-                if (owners.TryGetValue(key, out int owner)) Join(i, owner); else owners[key] = i;
-            }
-        var groups = new Dictionary<int, List<Coordinate>>();
-        for (int i = 0; i < lines.Count; i++)
-        {
-            int root = Find(i);
-            if (!groups.TryGetValue(root, out var points)) groups[root] = points = new List<Coordinate>();
-            points.AddRange(lines[i].Coordinates);
-        }
-        var squares = new List<Geometry>(groups.Count);
-        foreach (var points in groups.Values)
-        {
-            double minX = points.Min(p => p.X), maxX = points.Max(p => p.X);
-            double minY = points.Min(p => p.Y), maxY = points.Max(p => p.Y);
-            double side = Math.Max(maxX - minX, maxY - minY);
-            if (side < 0.01) side = 0.01;
-            double cx = (minX + maxX) / 2, cy = (minY + maxY) / 2, half = side / 2;
-            double left = cx - half, right = cx + half, bottom = cy - half, top = cy + half;
-            var ring = GeometryFactory.CreateLinearRing(new[]
-            {
-                new Coordinate(left, bottom), new Coordinate(right, bottom),
-                new Coordinate(right, top), new Coordinate(left, top), new Coordinate(left, bottom)
-            });
-            squares.Add(GeometryFactory.CreatePolygon(ring));
-        }
-        return squares.Count == 1 ? squares[0] : UnaryUnionOp.Union(squares);
+        var polygonizer = new Polygonizer();
+        polygonizer.Add(linework);
+
+        var enclosed = polygonizer.GetPolygons().OfType<Polygon>().ToList();
+        if (enclosed.Count == 0)
+            return GeometryFactory.CreatePolygon();
+
+        // Her kapalı engel alanını kendi boyutuna göre sadeleştir.
+        var simplified = enclosed
+            .Select(p => SimplifyGeometry(p))
+            .Where(p => !p.IsEmpty && p.Area > 1e-7)
+            .ToList();
+
+        return simplified.Count == 0
+            ? GeometryFactory.CreatePolygon()
+            : UnaryUnionOp.Union(simplified);
     }
 
-    private static void CollectLineStrings(Geometry geometry, List<LineString> result)
+    private static Geometry SimplifyGeometry(Geometry geometry)
     {
-        if (geometry is LineString line)
-        {
-            if (!line.IsEmpty && line.NumPoints >= 2) result.Add(line);
-            return;
-        }
-        for (int i = 0; i < geometry.NumGeometries; i++)
-            CollectLineStrings(geometry.GetGeometryN(i), result);
+        if (geometry.IsEmpty || geometry.NumPoints <= 4)
+            return geometry;
+
+        var envelope = geometry.EnvelopeInternal;
+        double extent = Math.Max(envelope.Width, envelope.Height);
+        if (extent <= 0)
+            return geometry;
+
+        // Hücre/engel ölçeğinin %0,5'i; en az 0,01 birim.
+        // Tampon oluşturmaz; gereksiz kırılma noktalarını azaltır.
+        double tolerance = Math.Max(0.01, extent * 0.005);
+        return TopologyPreservingSimplifier.Simplify(geometry, tolerance);
     }
 
     private static Coordinate Snap(Coordinate point) =>
