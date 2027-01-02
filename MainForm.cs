@@ -9,7 +9,6 @@ public sealed class MainForm : Form
     private readonly Button openButton = new() { Text = "Navigation klasörünü aç", AutoSize = true };
     private readonly Button cleanButton = new() { Text = "Tüm bölgeleri temizle", AutoSize = true, Enabled = false };
     private readonly Button cleanCurrentButton = new() { Text = "Sadece geçerli bölgeyi temizle", AutoSize = true, Enabled = false };
-    private readonly NumericUpDown obstacleMargin = new() { DecimalPlaces = 1, Increment = 0.5m, Minimum = 0, Maximum = 20, Value = 2, Width = 70 };
     private readonly ComboBox regionBox = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 150 };
     private readonly CheckBox showMesh = new() { Text = "NavMesh", Checked = true, AutoSize = true };
     private readonly CheckBox showBlockers = new() { Text = "Engel sınırları", Checked = true, AutoSize = true };
@@ -28,9 +27,7 @@ public sealed class MainForm : Form
 
         var toolbar = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 46, Padding = new Padding(8), WrapContents = false };
         toolbar.Controls.Add(openButton);
-        toolbar.Controls.Add(new Label { Text = "Genişletme:", AutoSize = true, Padding = new Padding(10, 8, 0, 0) });
-        toolbar.Controls.Add(obstacleMargin);
-        toolbar.Controls.Add(new Label { Text = "birim", AutoSize = true, Padding = new Padding(0, 8, 0, 0) });
+        toolbar.Controls.Add(new Label { Text = "Engeller kare alan olarak kesilir", AutoSize = true, Padding = new Padding(10, 8, 0, 0) });
         toolbar.Controls.Add(cleanButton);
         toolbar.Controls.Add(cleanCurrentButton);
         toolbar.Controls.Add(new Label { Text = "Bölge:", AutoSize = true, Padding = new Padding(10, 8, 0, 0) });
@@ -97,9 +94,9 @@ public sealed class MainForm : Form
             {
                 var json = JsonNode.Parse(File.ReadAllText(file))
                     ?? throw new InvalidDataException($"JSON boş: {Path.GetFileName(file)}");
-                total += ObstacleCleaner.ProcessRegion(json, (double)obstacleMargin.Value);
+                total += ObstacleCleaner.ProcessRegion(json);
                 var outputFile = Path.Combine(outputRegions, Path.GetFileName(file));
-                File.WriteAllText(outputFile, json.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+                File.WriteAllText(outputFile, json.ToJsonString(new JsonSerializerOptions { WriteIndented = false }));
             }
 
             File.Copy(Path.Combine(rootPath, "Index.json"), Path.Combine(outputRoot, "Index.json"), true);
@@ -144,10 +141,10 @@ public sealed class MainForm : Form
             // Önceden temizlenmiş çıktı tekrar girdi olarak kullanılmaz.
             var json = JsonNode.Parse(File.ReadAllText(sourceFile))
                 ?? throw new InvalidDataException($"JSON boş: {Path.GetFileName(sourceFile)}");
-            var result = ObstacleCleaner.ProcessRegion(json, (double)obstacleMargin.Value);
+            var result = ObstacleCleaner.ProcessRegion(json);
 
             var outputFile = Path.Combine(outputRegions, Path.GetFileName(sourceFile));
-            File.WriteAllText(outputFile, json.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+            File.WriteAllText(outputFile, json.ToJsonString(new JsonSerializerOptions { WriteIndented = false }));
             File.Copy(Path.Combine(rootPath, "Index.json"), Path.Combine(outputRoot, "Index.json"), true);
 
             status.Text = $"Bölge {id} temizlendi | {result.Processed:N0} geometri/bağlantı güncellendi | {result.Skipped:N0} atlandı";

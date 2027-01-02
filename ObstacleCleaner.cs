@@ -1,5 +1,4 @@
 using NetTopologySuite.Geometries;
-using NetTopologySuite.Operation.Polygonize;
 using NetTopologySuite.Operation.Union;
 using System.Text.Json.Nodes;
 
@@ -19,7 +18,7 @@ internal static class ObstacleCleaner
 
     // Engel parçaları bütün bölgeden toplanır. Böylece komşu hücrelerde devam
     // eden çizgiler tek bir global engel sınırı olarak değerlendirilir.
-    public static CleanResult ProcessRegion(JsonNode root, double margin)
+    public static CleanResult ProcessRegion(JsonNode root)
     {
         var nodes = EnumerateNodes(root["Nodes"]).ToList();
         var lines = new List<Geometry>();
@@ -69,33 +68,9 @@ internal static class ObstacleCleaner
             linework = GeometryFactory.CreateMultiLineString(lines.Cast<LineString>().ToArray());
         }
 
-        // Açık çizgiler 360 derece yuvarlak uçlu tamponla kaplanır.
-        Geometry obstacleArea = margin > 0
-            ? linework.Buffer(margin, 12)
-            : GeometryFactory.CreatePolygon();
-
-        // Birbirine bağlanan blocker çizgilerinin kapalı halkaları bulunur.
-        // Halkaların yalnızca çizgi kalınlığı değil, iç alanı da engeldir.
-        try
-        {
-            var polygonizer = new Polygonizer();
-            polygonizer.Add(linework);
-            var enclosed = polygonizer.GetPolygons().OfType<Polygon>().ToList();
-            if (enclosed.Count > 0)
-            {
-                var filled = UnaryUnionOp.Union(enclosed.Cast<Geometry>().ToList());
-                var expandedFilled = margin > 0 ? filled.Buffer(margin, 12) : filled;
-                obstacleArea = obstacleArea.IsEmpty
-                    ? expandedFilled
-                    : obstacleArea.Union(expandedFilled);
-            }
-        }
-        catch
-        {
-            // Açık çizgi tamponları yine de kullanılabilir; polygonize edilemeyen
-            // kapalı halkalar sessizce geçilmez, aşağıdaki Skip sayısına eklenir.
-            skipped++;
-        }
+        // Her bağlantılı blocker grubu, etrafını tamamen kapsayan tek bir kareye
+        // dönüştürülür. Kareler büyütülmez; engel geometrisine tampon uygulanmaz.
+        Geometry obstacleArea = BuildSquareObstacleArea(linework);
 
         int changedNodes = 0;
         var disconnectedNodes = new Dictionary<string, List<Polygon>>();
@@ -117,17 +92,10 @@ internal static class ObstacleCleaner
                     .ToList();
 
                 entry.Json["WalkableParts"] = SerializeParts(parts);
+                // WalkableParts tek kaynak geometri alanıdır; Vertices tekrarı kaldırılır.
+                entry.Json.Remove("Vertices");
                 if (parts.Count != 1)
                     disconnectedNodes[entry.Id] = parts;
-
-                // Eski tek-poligon tüketicileri için yalnızca tek ve deliksiz
-                // sonuçta Vertices tutulur. Çoklu parça/delik varsa yanlış bir
-                // dolu alan göstermemek için Vertices boşaltılır; doğru geometri
-                // WalkableParts içinde eksiksiz saklanır.
-                if (parts.Count == 1 && parts[0].NumInteriorRings == 0)
-                    entry.Json["Vertices"] = SerializeRing(parts[0].ExteriorRing.Coordinates);
-                else
-                    entry.Json["Vertices"] = new JsonArray();
 
                 changedNodes++;
             }
@@ -205,9 +173,7 @@ internal static class ObstacleCleaner
                     newId = $"{item.Key}_part{++suffix}";
 
                 var clone = (JsonObject)original.DeepClone();
-                clone["Vertices"] = polygon.NumInteriorRings == 0
-                    ? SerializeRing(polygon.ExteriorRing.Coordinates)
-                    : new JsonArray();
+                clone.Remove("Vertices");
                 clone["WalkableParts"] = SerializeParts(new[] { polygon });
                 nodes[newId] = clone;
                 replacements.Add((newId, polygon));
@@ -356,15 +322,15 @@ internal static class ObstacleCleaner
         var result = new JsonArray();
         foreach (var polygon in polygons)
         {
-            var holes = new JsonArray();
-            for (int i = 0; i < polygon.NumInteriorRings; i++)
-                holes.Add(SerializeRing(polygon.GetInteriorRingN(i).Coordinates));
-
-            result.Add(new JsonObject
+            var part = new JsonObject { ["Outer"] = SerializeRing(polygon.ExteriorRing.Coordinates) };
+            if (polygon.NumInteriorRings > 0)
             {
-                ["Outer"] = SerializeRing(polygon.ExteriorRing.Coordinates),
-                ["Holes"] = holes
-            });
+                var holes = new JsonArray();
+                for (int i = 0; i < polygon.NumInteriorRings; i++)
+                    holes.Add(SerializeRing(polygon.GetInteriorRingN(i).Coordinates));
+                part["Holes"] = holes;
+            }
+            result.Add(part);
         }
         return result;
     }
@@ -376,14 +342,28 @@ internal static class ObstacleCleaner
         if (count > 1 && coordinates[0].Equals2D(coordinates[^1]))
             count--;
 
-        for (int i = 0; i < count; i++)
+        var points = new List<Coordinate>(count);
+        for (int i = 0; i < count; i++) points.Add(coordinates[i]);
+        bool changed = true;
+        while (changed && points.Count > 3)
         {
-            result.Add(new JsonObject
+            changed = false;
+            for (int i = 0; i < points.Count; i++)
             {
-                ["X"] = coordinates[i].X,
-                ["Y"] = coordinates[i].Y
-            });
+                var a = points[(i - 1 + points.Count) % points.Count];
+                var b = points[i];
+                var d = points[(i + 1) % points.Count];
+                double abx = b.X - a.X, aby = b.Y - a.Y;
+                double bdx = d.X - b.X, bdy = d.Y - b.Y;
+                double cross = abx * bdy - aby * bdx;
+                double scale = Math.Sqrt((abx * abx + aby * aby) * (bdx * bdx + bdy * bdy));
+                double dot = (b.X - a.X) * (b.X - d.X) + (b.Y - a.Y) * (b.Y - d.Y);
+                if (Math.Abs(cross) <= 1e-10 * Math.Max(1, scale) && dot <= 1e-10)
+                { points.RemoveAt(i); changed = true; break; }
+            }
         }
+        foreach (var point in points)
+            result.Add(new JsonObject { ["X"] = point.X, ["Y"] = point.Y });
         return result;
     }
 
@@ -439,6 +419,62 @@ internal static class ObstacleCleaner
         }
 
         return new NodeEntry(id, node, polygon);
+    }
+
+    private static Geometry BuildSquareObstacleArea(Geometry linework)
+    {
+        var lines = new List<LineString>();
+        CollectLineStrings(linework, lines);
+        if (lines.Count == 0) return GeometryFactory.CreatePolygon();
+        var parent = Enumerable.Range(0, lines.Count).ToArray();
+        int Find(int value)
+        {
+            while (parent[value] != value) { parent[value] = parent[parent[value]]; value = parent[value]; }
+            return value;
+        }
+        void Join(int a, int b) { int ra = Find(a), rb = Find(b); if (ra != rb) parent[rb] = ra; }
+        var owners = new Dictionary<(long X, long Y), int>();
+        for (int i = 0; i < lines.Count; i++)
+            foreach (var point in lines[i].Coordinates)
+            {
+                var key = ((long)Math.Round(point.X * 100), (long)Math.Round(point.Y * 100));
+                if (owners.TryGetValue(key, out int owner)) Join(i, owner); else owners[key] = i;
+            }
+        var groups = new Dictionary<int, List<Coordinate>>();
+        for (int i = 0; i < lines.Count; i++)
+        {
+            int root = Find(i);
+            if (!groups.TryGetValue(root, out var points)) groups[root] = points = new List<Coordinate>();
+            points.AddRange(lines[i].Coordinates);
+        }
+        var squares = new List<Geometry>(groups.Count);
+        foreach (var points in groups.Values)
+        {
+            double minX = points.Min(p => p.X), maxX = points.Max(p => p.X);
+            double minY = points.Min(p => p.Y), maxY = points.Max(p => p.Y);
+            double side = Math.Max(maxX - minX, maxY - minY);
+            if (side < 0.01) side = 0.01;
+            double cx = (minX + maxX) / 2, cy = (minY + maxY) / 2, half = side / 2;
+            double left = cx - half, right = cx + half, bottom = cy - half, top = cy + half;
+            var ring = GeometryFactory.CreateLinearRing(new[]
+            {
+                new Coordinate(left, bottom), new Coordinate(right, bottom),
+                new Coordinate(right, top), new Coordinate(left, top), new Coordinate(left, bottom)
+            });
+            squares.Add(GeometryFactory.CreatePolygon(ring));
+        }
+        return squares.Count == 1 ? squares[0] : UnaryUnionOp.Union(squares);
+    }
+
+    private static void CollectLineStrings(Geometry geometry, List<LineString> result)
+    {
+        if (geometry is LineString line)
+        {
+            if (!line.IsEmpty && line.NumPoints >= 2) result.Add(line);
+            return;
+        }
+        for (int i = 0; i < geometry.NumGeometries; i++)
+            CollectLineStrings(geometry.GetGeometryN(i), result);
     }
 
     private static Coordinate Snap(Coordinate point) =>
