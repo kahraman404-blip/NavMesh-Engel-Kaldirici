@@ -110,7 +110,7 @@ public sealed class MainForm : Form
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, $"Teleport konum verileri okunamadı:\\n{ex.Message}", "Teleport verisi", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(this, $"Teleport konum verileri okunamadı:\n{ex.Message}", "Teleport verisi", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
 
@@ -246,7 +246,8 @@ public sealed class MainForm : Form
         g.DrawString($"Bölge: {regionBox.SelectedItem}   |   Node: {current.Nodes.Count:N0}   |   NPC: {regionNpcs.Count:N0}   |   Teleport: {regionTeleports.Count:N0}", Font, info, 12, 10);
     }
 
-    private sealed record NpcPosition(int Id, int Region, double X, double Z);\n    private sealed record TeleportPoint(int Id, int Region, double X, double Z, string Name, string Code);
+    private sealed record NpcPosition(int Id, int Region, double X, double Z);
+    private sealed record TeleportPoint(int Id, int Region, double X, double Z, string Name, string Code);
 
     private sealed class Canvas : Panel
     {
