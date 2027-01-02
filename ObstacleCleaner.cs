@@ -454,22 +454,13 @@ internal static class ObstacleCleaner
         if (contours.Count == 0)
             return GeometryFactory.CreatePolygon();
 
-        var obstacleContours = new List<Geometry>();
-        foreach (var contour in contours)
-        {
-            // Sadece bu konturun kenarını oluşturan segmentlerin örneklerini
-            // değerlendir. Haritanın başka yerindeki örnekler etkilemez.
-            bool containsWalkableSample = segments.Any(segment =>
-                contour.Boundary.Distance(segment.Line) <= 0.02 &&
-                contour.Covers(GeometryFactory.CreatePoint(segment.WalkablePoint)));
-
-            if (containsWalkableSample)
-                continue;
-
-            // Kapalı kontur içinde yürünebilir örnek yok: iç alanın tamamı
-            // engeldir. C/L girintileri kontur poligonunun dışında kalır.
-            obstacleContours.Add(SimplifyGeometry(contour));
-        }
+        // Polygonizer'ın çıkardığı her kapalı blocker konturu gerçek engel
+        // footprint'idir. WalkablePoint ile konturu eleme: engel sınırının
+        // hangi tarafında örnek bulunduğundan bağımsız olarak konturun
+        // kapladığı alanın tamamı NavMesh'ten çıkarılmalıdır.
+        var obstacleContours = contours
+            .Select(contour => (Geometry)SimplifyGeometry(contour))
+            .ToList();
 
         if (obstacleContours.Count == 0)
             return GeometryFactory.CreatePolygon();
