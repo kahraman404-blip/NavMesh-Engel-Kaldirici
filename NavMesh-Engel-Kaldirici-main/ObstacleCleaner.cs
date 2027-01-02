@@ -81,12 +81,92 @@ internal static class ObstacleCleaner
         int removedEdges = RemoveBlockedWalkEdges(root["Edges"], obstacleArea);
         int splitNodes = RewriteDisconnectedNodes(root["Nodes"], root["Edges"], disconnectedNodes);
 
+        // Kesim sonrası komşu mesh parçalarında oluşan çok küçük koordinat
+        // farklılıklarını ortak bir hassasiyet ızgarasına oturt. Bu işlem yalnızca
+        // sayısal hizalama yapar; karakter yarıçapı kadar alan genişletmez.
+        int weldedVertices = WeldMeshVertices(root["Nodes"], root["Edges"]);
+
         // Node bölme sırasında oluşturulan kopyalar da kaynak Blockers alanını
         // DeepClone ile taşıyabilir. Son temizlik tüm Node kayıtlarına uygulanır.
         RemoveBlockerData(root["Nodes"]);
         RemoveBlockerData(nodes);
 
-        return new CleanResult(changedNodes + removedEdges + splitNodes, skipped);
+        return new CleanResult(changedNodes + removedEdges + splitNodes + weldedVertices, skipped);
+    }
+
+    // Kesimden sonra tüm komşu mesh poligonlarının köşe koordinatlarını
+    // ortak bir hassasiyete getirir. Tolerans kasıtlı olarak çok küçüktür;
+    // gerçek geçitleri veya engel boşluklarını kapatmak için kullanılmaz.
+    private const double VertexWeldTolerance = 0.001;
+
+    private static int WeldMeshVertices(JsonNode? nodesNode, JsonNode? edgesNode)
+    {
+        int changed = 0;
+
+        void SnapPoint(JsonNode? pointNode)
+        {
+            if (pointNode is not JsonObject point ||
+                !TryNumber(point["X"], out double x) ||
+                !TryNumber(point["Y"], out double y))
+                return;
+
+            double snappedX = Math.Round(x / VertexWeldTolerance, MidpointRounding.AwayFromZero) * VertexWeldTolerance;
+            double snappedY = Math.Round(y / VertexWeldTolerance, MidpointRounding.AwayFromZero) * VertexWeldTolerance;
+            if (Math.Abs(snappedX - x) <= 1e-12 && Math.Abs(snappedY - y) <= 1e-12)
+                return;
+
+            point["X"] = snappedX;
+            point["Y"] = snappedY;
+            changed++;
+        }
+
+        void SnapPointArray(JsonNode? arrayNode)
+        {
+            if (arrayNode is JsonArray points)
+                foreach (var point in points)
+                    SnapPoint(point);
+        }
+
+        if (nodesNode is JsonObject nodes)
+        {
+            foreach (var node in nodes.Select(pair => pair.Value).OfType<JsonObject>())
+            {
+                SnapPointArray(node["Vertices"]);
+                if (node["WalkableParts"] is not JsonArray parts)
+                    continue;
+
+                foreach (var part in parts.OfType<JsonObject>())
+                {
+                    SnapPointArray(part["Outer"]);
+                    if (part["Holes"] is JsonArray holes)
+                        foreach (var hole in holes)
+                            SnapPointArray(hole);
+                }
+            }
+        }
+        else if (nodesNode is JsonArray nodeArray)
+        {
+            foreach (var node in nodeArray.OfType<JsonObject>())
+            {
+                SnapPointArray(node["Vertices"]);
+                if (node["WalkableParts"] is not JsonArray parts)
+                    continue;
+
+                foreach (var part in parts.OfType<JsonObject>())
+                {
+                    SnapPointArray(part["Outer"]);
+                    if (part["Holes"] is JsonArray holes)
+                        foreach (var hole in holes)
+                            SnapPointArray(hole);
+                }
+            }
+        }
+
+        if (edgesNode is JsonObject edges)
+            foreach (var edge in edges.Select(pair => pair.Value).OfType<JsonObject>())
+                SnapPointArray(edge["Line"]);
+
+        return changed;
     }
 
     private static List<BlockerSegment> ReadBlockerSegments(JsonObject node, ref int skipped)
