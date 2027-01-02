@@ -21,16 +21,12 @@ internal static class ObstacleCleaner
     private sealed record BlockerSegment(LineString Line, Coordinate WalkablePoint, Coordinate WalkableSeed);
     private const double SeedOffset = 0.02;
 
-    // Blocker çizgilerinin iki yanına eklenen bant (birim). Çizgiler kırmızı
-    // sınır olarak görünen ince şeridi de NavMesh'ten tamamen çıkarır.
-    private const double BlockerBand = 0.5;
-
     private static readonly GeometryFactory GeometryFactory = new();
 
     // Her terrain hücresi kendi sınırı ve kendi blocker segmentleriyle ayrı
     // işlenir. Hücre sınırı da çizgi olarak eklenir; böylece engel sınırı hücre
     // kenarına değdiğinde bile kapalı bir yüz oluşur.
-    public static CleanResult ProcessRegion(JsonNode root)
+    public static CleanResult ProcessRegion(JsonNode root, double characterRadius = 0.5)
     {
         var nodes = EnumerateNodes(root["Nodes"]).ToList();
         int skipped = 0;
@@ -47,7 +43,7 @@ internal static class ObstacleCleaner
             try
             {
                 var interior = BuildCellObstacleArea(entry.Original, segments);
-                var band = BuildBlockerBand(segments);
+                var band = BuildBlockerBand(segments, Math.Max(0.0, characterRadius));
                 var blocked = UnaryUnionOp.Union(new Geometry[] { interior, band });
                 if (blocked.IsEmpty || blocked.Area <= 1e-7)
                     continue;
@@ -434,13 +430,13 @@ internal static class ObstacleCleaner
     }
 
     // Her blocker çizgisinin çevresine BlockerBand kadar uzanan düz uçlu bant.
-    private static Geometry BuildBlockerBand(IReadOnlyList<BlockerSegment> segments)
+    private static Geometry BuildBlockerBand(IReadOnlyList<BlockerSegment> segments, double characterRadius)
     {
         if (segments.Count == 0)
             return GeometryFactory.CreatePolygon();
 
         var bands = segments
-            .Select(segment => segment.Line.Buffer(BlockerBand, 8, EndCapStyle.Flat))
+            .Select(segment => segment.Line.Buffer(characterRadius, 8, EndCapStyle.Flat))
             .ToList();
 
         return UnaryUnionOp.Union(bands);
