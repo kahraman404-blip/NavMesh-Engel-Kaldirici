@@ -299,21 +299,29 @@ internal static class ObstacleCleaner
 
     private static List<Polygon> ExtractPolygons(Geometry geometry)
     {
+        // GeometryCollection derinliği dış veriden gelebilir. Özyineleme
+        // StackOverflowException oluşturabileceği için açık yığın kullanılır.
         var result = new List<Polygon>();
-        switch (geometry)
+        var pending = new Stack<Geometry>();
+        pending.Push(geometry);
+
+        while (pending.Count > 0)
         {
-            case Polygon polygon:
+            var current = pending.Pop();
+            if (current is Polygon polygon)
+            {
                 result.Add(polygon);
-                break;
-            case MultiPolygon multi:
-                for (int i = 0; i < multi.NumGeometries; i++)
-                    if (multi.GetGeometryN(i) is Polygon part) result.Add(part);
-                break;
-            case GeometryCollection collection:
-                for (int i = 0; i < collection.NumGeometries; i++)
-                    result.AddRange(ExtractPolygons(collection.GetGeometryN(i)));
-                break;
+                continue;
+            }
+
+            for (int i = current.NumGeometries - 1; i >= 0; i--)
+            {
+                var child = current.GetGeometryN(i);
+                if (!ReferenceEquals(child, current))
+                    pending.Push(child);
+            }
         }
+
         return result;
     }
 
@@ -484,16 +492,31 @@ internal static class ObstacleCleaner
 
     private static void AddLinework(Geometry geometry, List<Geometry> linework)
     {
-        if (geometry.IsEmpty) return;
-        if (geometry is LineString line)
-        {
-            if (line.NumPoints >= 2 && line.Length > 1e-8)
-                linework.Add(line);
-            return;
-        }
+        // Intersection sonucu iç içe GeometryCollection dönebilir. Derin
+        // koleksiyonlarda çağrı yığınını tüketmemek için iteratif dolaş.
+        var pending = new Stack<Geometry>();
+        pending.Push(geometry);
 
-        for (int i = 0; i < geometry.NumGeometries; i++)
-            AddLinework(geometry.GetGeometryN(i), linework);
+        while (pending.Count > 0)
+        {
+            var current = pending.Pop();
+            if (current.IsEmpty)
+                continue;
+
+            if (current is LineString line)
+            {
+                if (line.NumPoints >= 2 && line.Length > 1e-8)
+                    linework.Add(line);
+                continue;
+            }
+
+            for (int i = current.NumGeometries - 1; i >= 0; i--)
+            {
+                var child = current.GetGeometryN(i);
+                if (!ReferenceEquals(child, current))
+                    pending.Push(child);
+            }
+        }
     }
 
     private static Geometry SimplifyGeometry(Geometry geometry)
