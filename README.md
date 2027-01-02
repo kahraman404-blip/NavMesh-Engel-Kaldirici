@@ -1,6 +1,6 @@
 # NavMesh Engel Kaldırıcı
 
-Silkroad `navmesh-retici` tarafından üretilen `Navigation/Index.json` ve `Navigation/Regions/*.json` verilerini görüntülemek ve engeller nedeniyle geçilmemesi gereken NavMesh graph bağlantılarını kaldırmak için C# Windows Forms uygulaması.
+Silkroad `navmesh-retici` tarafından üretilen `Navigation/Index.json` ve `Navigation/Regions/*.json` verilerini incelemek ve blocker geometrilerini yürünebilir NavMesh alanlarından çıkarmak için C# Windows Forms uygulaması.
 
 ## Gereksinimler
 - Windows 10/11
@@ -14,18 +14,20 @@ Visual Studio ile `NavMeshEngelKaldirici.sln` dosyasını açın veya proje klas
 dotnet run --project NavMeshEngelKaldirici.csproj
 ```
 
-Uygulamada `Navigation` klasörünü açın. Kaynak JSON dosyaları değiştirilmez; çıktı `Navigation-Cleaned` klasörüne yazılır.
+Uygulamada `Navigation` klasörünü açın. Kaynak JSON dosyaları değiştirilmez; sonuç `Navigation-Cleaned` klasörüne yazılır.
 
-## Temizleme davranışı
+## Geometrik temizleme
 
-- NavMesh node/hücre geometrileri ve `Vertices` alanları değiştirilmez.
-- Yalnızca `Type = walk` olan, gerçek portal geometrisi `Line` ile verilmiş graph bağlantıları değerlendirilir.
-- Portal çizgisi mevcut bir blocker sınırını kesiyorsa o yönlü bağlantı kaldırılır.
-- Portal tamamen blocker'ın `WalkablePoint` ile belirlenen yürünebilir tarafında kalıyor ve sınırdan ayarlanan mesafeden (varsayılan 2 oyun birimi) yakınsa bağlantı kaldırılır.
-- Genişletme engelin diğer tarafına uygulanmaz.
-- Teleport bağlantıları ve çizgi geometrisi olmayan bağlantılar değiştirilmez.
-- Blocker verisi eksik veya belirsizse o blocker atlanır; geometri uydurulmaz.
+- Bütün Node'lardaki blocker segmentleri birlikte değerlendirilir; komşu hücrelerde devam eden sınır parçaları tek global çizgi ağı olarak birleştirilir.
+- Açık engel çizgileri, ayarlanan mesafe kadar 360 derece yuvarlak uçlu tamponla genişletilir. Varsayılan değer 2 oyun birimidir.
+- Birbirine bağlanıp kapalı halka oluşturan blocker çizgilerinin iç alanı da engel kabul edilir ve tamponla birlikte yürünebilir alandan çıkarılır.
+- Yalnızca `Kind = terrain` yürünebilir hücre geometrileri kesilir. Engel alanının dışında kalan yürünebilir geometri korunur.
+- Tek, deliksiz poligon sonucu `Vertices` alanına yazılır. Birden fazla parça veya delik oluşursa doğru geometri `WalkableParts` alanında `Outer` ve `Holes` halkalarıyla saklanır; bu durumda eski tek-poligon `Vertices` alanı boş bırakılır.
+- Engel tamponuyla kesişen `walk` portal bağlantıları kaldırılır. Teleport bağlantıları değiştirilmez.
+- Geometri işlemi NetTopologySuite kullanır. Hücre sınırlarında devam eden blocker uçları 0,01 birim hassasiyette birleştirilir.
 - Hem tüm bölgeleri hem yalnızca seçili bölgeyi temizleme seçenekleri vardır.
 - Her çalıştırmada orijinal `Navigation` kaynakları okunur; `Navigation-Cleaned` tekrar girdi olarak kullanılmaz.
 
-Bu işlem hücreleri bölmez veya silmez; engel yakınındaki geçiş bağlantılarını graph'tan kaldırır. Sonuç gerçek oyun rotalarında kullanılmadan önce örnek bölgelerde görsel ve davranışsal olarak doğrulanmalıdır.
+## Önemli çıktı bilgisi
+
+Çoklu poligon veya delik oluşan Node'larda `WalkableParts` yeni geometri alanıdır. Temizlenmiş JSON'u kullanan sonraki uygulama/rota okuyucusu bu alanı okumalıdır; yalnızca eski `Vertices` alanını kullanan bir okuyucu bu karmaşık geometrileri temsil edemez. Uygulamanın önizlemesi `WalkableParts` alanını destekler.
